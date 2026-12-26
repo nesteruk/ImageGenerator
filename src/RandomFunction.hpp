@@ -1,9 +1,7 @@
 #pragma once
 
+#include "Random.h"
 #include "functions.h"
-
-#define randfloat ((float)rand() / (float)RAND_MAX)
-#define randfloat2 ((2*randfloat) - 1.f)
 
 #define UNARY 0
 #define BINARY 1
@@ -21,24 +19,24 @@ class RandomFunction
   size_t binaryFunctionCount;
   bool vectorize;
 public:
-  RandomFunction(const int count, const int depth, const bool vectorize)
+  RandomFunction(int count, int depth)
   {
-    unaryFunctionCount = vectorize ? unaryVectorFunctions.size() : unaryFunctions.size();
-    binaryFunctionCount = vectorize ? binaryVectorFunctions.size() : binaryFunctions.size();
+    unaryFunctionCount = unaryFunctions.size();
+    binaryFunctionCount = binaryFunctions.size();
 
     lhs = nullptr;
     rhs = nullptr;
-    int r = rand() % 100;
+    int r = randint(100);
     if (depth < 2)
     {
       if (r < 10)
       {
-        value = randfloat2;
+        value = randfloat2();
         type = TERMINALVALUE;
       }
       else 
       {
-        index = rand() % count;
+        index = randint(count);
         type = TERMINALINDEX;
       }
     } 
@@ -46,16 +44,16 @@ public:
     {
       if (r < 2)
       {
-        index = rand() % count;
+        index = randint(count);
         type = TERMINALINDEX;
       }
       else if(r > 50 && depth < 4 )
       {
         do {
           delete lhs;
-          lhs = new RandomFunction(count, depth - 1, vectorize);
+          lhs = new RandomFunction(count, depth - 1);
           type = UNARY;
-          index = rand() % unaryFunctionCount;
+          index = randint(unaryFunctionCount);
         } while (lhs->type == TERMINALVALUE);
       }
       else
@@ -63,12 +61,12 @@ public:
         do {
           delete lhs;
           delete rhs;
-          lhs = new RandomFunction(count, depth - 1, vectorize);
-          rhs = new RandomFunction(count, depth - 1, vectorize);
+          lhs = new RandomFunction(count, depth - 1);
+          rhs = new RandomFunction(count, depth - 1);
         } while ((*lhs == *rhs) || 
           (lhs->type == TERMINALVALUE && rhs->type == TERMINALVALUE));
         type = BINARY;
-        index = rand() % binaryFunctionCount;
+        index = randint(binaryFunctionCount);
       }
     }
   }
@@ -97,21 +95,6 @@ public:
     return false;
   }
 
-  float Eval(const float input) const
-  {
-    vector<float> d;
-    d.push_back(input);
-    return Eval(d);
-  }
-
-  float Eval(const float x, const float y) const
-  {
-    vector<float> d;
-    d.push_back(x);
-    d.push_back(y);
-    return Eval(d);
-  }
-
   friend ostream& operator<<(ostream& os, const RandomFunction& f)
   {
     switch (f.type)
@@ -130,84 +113,15 @@ public:
       {
       case 0: os << "x"; break;
       case 1: os << "y"; break;
+      case 2: os << "r"; break; // distance from a random centre
+      case 3: os << "d"; break; // diagonal
       }
     }
     return os;
   }
 
-  void Eval(const int w, const int h, const float* x, const float* y, 
-    float* result, const bool vectorize) const
-  {
-    if (vectorize)
-      EvalVector(w, h, x, y, result);
-    else {
-      //#pragma omp parallel for
-      for (size_t j = 0; j < h; ++j)
-      {
-       //#pragma omp parallel for
-        for (size_t i = 0; i < w; ++i)
-        {
-          result[j*w + i] = Eval(x[i], y[j]);
-        }
-      }
-    }
-  }
-
-private:
-  void EvalVector(const int w, const int h, const float* x, 
-    const float* y, float* result) const
-  {
-    int count = w * h;
-    
-    // construct a mesh grid of x and y values
-    float *xx = new float[count];
-    float *yy = new float[count];
-    for (int i = 0; i < h; ++i)
-    {
-      for (int j = 0; j < w; ++j)
-      {
-        int pos = w*i + j;
-        xx[pos] = x[j];
-        yy[pos] = y[i];
-      }
-    }
-
-    EvalVector(&count, xx, yy, result);
-
-    delete[] xx;
-    delete[] yy;
-  }
-
-  // assume # of dimensions == 2
-  void EvalVector(const int* count, const float* x, const float* y, float* result) const
-  {
-    float *xx = new float[*count];
-    float *yy = new float[*count];
-    switch (type)
-    {
-    case UNARY:
-      lhs->EvalVector(count, x, y, xx);
-      unaryVectorFunctions[index](count, xx, result);
-      break;
-    case BINARY:
-      lhs->EvalVector(count, x, y, xx);
-      rhs->EvalVector(count, x, y, yy);
-      binaryVectorFunctions[index](count, xx, yy, result);
-      break;
-    case TERMINALVALUE:
-      for (size_t i = 0; i < *count; ++i)
-        result[i] = value;
-      break;
-    case TERMINALINDEX:
-      for (size_t i = 0; i < *count; ++i)
-        result[i] = index == 0 ? x[i] : y[i];
-      break;
-    }
-    delete[] xx;
-    delete[] yy;
-  }
-
-  float Eval(const vector<float>& params) const
+  // params holds one value for each of the count inputs given to the constructor
+  float Eval(const float* params) const
   {
     float result = 0;
     switch (type)

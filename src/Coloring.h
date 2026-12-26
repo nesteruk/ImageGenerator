@@ -1,3 +1,3 @@
 #pragma once
 
-#include "PolynomialColoring.h"
+#include "PaletteColoring.h"
