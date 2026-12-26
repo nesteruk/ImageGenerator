@@ -5,7 +5,7 @@
 #include "SheetPattern.h"
 #include "Equalizer.h"
 #include "Scene.h"
-#include "Coloring.h"
+#include "PaletteColoring.h"
 #include "Scoring.h"
 
 // Which version of the generator a seed belongs to. The first draws one pattern all over the image and

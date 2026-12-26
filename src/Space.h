@@ -27,7 +27,7 @@ inline float mirrored(float t, float size)
   return 2 * size * fabsf(t - floorf(t + .5f));
 }
 
-// a number for each cell of a grid
+// a number for each cell of a grid; mixed with constants from xxHash and from Chris Wellons' hash-prospector
 inline uint32_t hashed(int x, int y, uint32_t seed)
 {
   uint32_t h = seed + (uint32_t)x * 0x9E3779B1u ^ ((uint32_t)y * 0x85EBCA77u + 0x27D4EB2Fu);

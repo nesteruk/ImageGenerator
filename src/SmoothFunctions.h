@@ -32,7 +32,7 @@ namespace smooth
     const float q = a.v / b.v;
     return { q, (a.x - q * b.x) / b.v, (a.y - q * b.y) / b.v };
   }
-  // Both at once, right to about 1e-6. Formulas spend most of their time here, and this takes about a third of the time.
+  // Both at once, right to about 1e-6, with the polynomials of the Cephes library by Stephen L. Moshier. Formulas spend most of their time here, and this takes about a third of the time.
   inline void circle(float t, float& sine, float& cosine)
   {
     if (!(fabsf(t) < 1e5f))

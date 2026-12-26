@@ -206,4 +206,11 @@ The `older` formulas show the idea best. For each picture the program draws a sm
 | `include/lodepng/` | [LodePNG](https://lodev.org/lodepng/) by Lode Vandevenne, under its own licence |
 | `docs/images/` | The pictures in this file |
 
-The first versions of this project, from 2015, are in the git history.
+The first versions of this project, from 2013 to 2015, are in the git history.
+
+### Credits
+
+- PNG files are written with [LodePNG](https://lodev.org/lodepng/) by Lode Vandevenne.
+- Colours are mixed in [OKLab](https://bottosson.github.io/posts/oklab/) by Björn Ottosson.
+- The fast sine and cosine use polynomials from the [Cephes library](https://www.netlib.org/cephes/) by Stephen L. Moshier.
+- Random numbers for cells and tiles are mixed with constants from [xxHash](https://github.com/Cyan4973/xxHash) and Chris Wellons' [hash-prospector](https://github.com/skeeto/hash-prospector).

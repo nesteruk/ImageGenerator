@@ -3,9 +3,9 @@
 #include "Random.h"
 #include "Equalizer.h"
 
-// The patterns of the first contact sheets (build/samples/sheets-1): mirrored tiles, kaleidoscopes,
-// spirals, older formulas and grids. This is the generator as it was then, so the seeds of those
-// sheets still draw the same pictures. The order of the random calls and of the functions matters.
+// The patterns of the first contact sheets: mirrored tiles, kaleidoscopes, spirals, older formulas
+// and grids. This is the generator as it was then, so the seeds of those sheets still draw the
+// same pictures. The order of the random calls and of the functions matters.
 namespace sheets
 {
   const int inputCount = 4; // what these are depends on the pattern, see Pattern::Inputs

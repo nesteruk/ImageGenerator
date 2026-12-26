@@ -33,7 +33,7 @@ struct Look
 class PaletteColoring : public ColoringAlgorithm
 {
   typedef array<float, 3> color;
-  array<color, paletteStops> stops; // OKLab: equal steps look equally large
+  array<color, paletteStops> stops; // OKLab, by Björn Ottosson: equal steps look equally large
   float hueSwing;
   bool smooth;
   float vividness;
