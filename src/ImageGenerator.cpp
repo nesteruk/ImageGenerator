@@ -2,6 +2,7 @@
 #include "Generator.h"
 #include "lodepng.h"
 #include <boost/program_options.hpp>
+#include <boost/lexical_cast.hpp>
 namespace po = boost::program_options;
 
 int main(int ac, char* av[])
@@ -22,7 +23,7 @@ int main(int ac, char* av[])
     ("n", po::value<int>(&imagesToGenerate)->default_value(1), "number of images to generate")
     ("c", po::value<int>(&candidates)->default_value(128), "candidates to choose each image from (1 = no choosing)")
     ("d", po::value<int>(&depth)->default_value(6), "most levels in a formula; simple ones are more common")
-    ("z", po::value<int>(&size)->default_value(512), "size of image to generate (w/h)")
+    ("z", po::value<int>(&size)->default_value(512), "size of the image; if the frame is not square, of its longer side")
     ("a", po::value<int>(&smoothing)->default_value(3), "smoothing: samples per pixel in each direction (1 = off, fastest)")
     ("f", po::value<vector<float>>()->multitoken(), "frame (xmin xmax ymin ymax) in which to generate")
     ("kind", po::value<string>(&kindName)->default_value("waves"), "waves, mirror, kaleidoscope, spirals, older, grids or mixed; with --s, the kind the seed was made for")
@@ -30,6 +31,7 @@ int main(int ac, char* av[])
     ("colors", po::value<string>(&colors), "1, 2 or 3 hues, or many (palettes of five colours); by default it varies with the seed, mostly 1")
     ("vivid", po::value<float>(&vividness), "colour strength, 0 (muted) to 1 (vivid); by default it varies with the seed")
     ("s", po::value<unsigned int>(), "rng seed; draws exactly that image")
+    ("vary", po::value<vector<string>>()->multitoken(), "with --s: seed and amount (0 to 1) of a variation; several pairs are applied in order")
     ("t", po::value<int>(&threads), "number of threads (default: all cores)");
 
   po::variables_map vm;
@@ -94,6 +96,29 @@ int main(int ac, char* av[])
       return 1;
     }
     frame = { vals[0], vals[1], vals[2], vals[3] };
+    if (!(frame.xmin < frame.xmax && frame.ymin < frame.ymax))
+    {
+      cout << "--f needs xmin < xmax and ymin < ymax" << endl;
+      return 1;
+    }
+  }
+
+  vector<Variation> variations;
+  if (vm.count("vary"))
+  {
+    const auto vals = vm["vary"].as<vector<string>>();
+    bool valid = vm.count("s") && vals.size() % 2 == 0;
+    try
+    {
+      for (size_t k = 0; valid && k < vals.size(); k += 2)
+        variations.push_back({ boost::lexical_cast<unsigned int>(vals[k]), boost::lexical_cast<float>(vals[k + 1]) });
+    }
+    catch (const boost::bad_lexical_cast&) { valid = false; }
+    if (!valid)
+    {
+      cout << "--vary needs --s and pairs of numbers: seed amount" << endl;
+      return 1;
+    }
   }
 
   random_device rd;
@@ -103,7 +128,7 @@ int main(int ac, char* av[])
 
   while (imagesToGenerate > 0)
   {
-    Recipe recipe = { 0, depth, look, kindIndex < kindCount ? (Kind)kindIndex : mixedKind(rd) };
+    Recipe recipe = { 0, depth, look, kindIndex < kindCount ? (Kind)kindIndex : mixedKind(rd), variations };
     recipe.seed = fixedSeed ? vm["s"].as<unsigned int>() : chooseSeed(rd, candidates, recipe, frame, chosen);
     const unsigned int seed = recipe.seed;
     const Picture picture = recipe.Draw();
@@ -121,9 +146,10 @@ int main(int ac, char* av[])
       << ", detail " << score.detail << ", unevenness " << score.unevenness << ", roughness " << score.roughness
       << ", largest colour " << score.largestBand << ")" << endl;
 
-    auto image = render(picture, frame, size, size, smoothing);
+    const auto pixels = pixelsFor(frame, size);
+    auto image = render(picture, frame, pixels.first, pixels.second, smoothing);
     auto filename = to_string(seed) + ".png";
-    unsigned int error = lodepng_encode24_file(filename.c_str(), image.data(), size, size);
+    unsigned int error = lodepng_encode24_file(filename.c_str(), image.data(), pixels.first, pixels.second);
     if (error)
     {
       cout << "Cannot save " << filename << ": " << lodepng_error_text(error) << endl;

@@ -11,9 +11,25 @@ struct Recipe
   int depth;
   Look look;
   Kind kind;
+  vector<Variation> variations = {};
 
-  Picture Draw() const { return Picture(seed, depth, look, kind); }
+  Picture Draw() const { return Picture(seed, depth, look, kind, variations); }
 };
+
+// The size of an image of the frame that doesn't stretch it.
+inline pair<int, int> pixelsFor(const Frame& frame, int longerSide)
+{
+  const double w = fabs((double)frame.xmax - frame.xmin), h = fabs((double)frame.ymax - frame.ymin);
+  return { std::max(1, (int)lround(longerSide * std::min(1., w / h))), std::max(1, (int)lround(longerSide * std::min(1., h / w))) };
+}
+
+// The largest part of the frame, around its middle, that is ratio times as wide as high.
+inline Frame crop(const Frame& frame, double ratio)
+{
+  const double x = ((double)frame.xmin + frame.xmax) / 2, y = ((double)frame.ymin + frame.ymax) / 2;
+  const double h = std::min((double)frame.ymax - frame.ymin, ((double)frame.xmax - frame.xmin) / ratio) / 2, w = h * ratio;
+  return { (float)(x - w), (float)(x + w), (float)(y - h), (float)(y + h) };
+}
 
 inline uint8_t toByte(float linear)
 {
@@ -93,4 +109,52 @@ unsigned int chooseSeed(random_device& rd, int candidates, const Recipe& recipe,
 inline unsigned int chooseSeed(random_device& rd, int candidates, const Recipe& recipe, const Frame& frame, vector<vector<float>>& chosen)
 {
   return chooseSeed(rd, candidates, recipe, frame, chosen, never);
+}
+
+// a part of a picture
+struct View
+{
+  Recipe recipe;
+  Frame frame;
+};
+
+// Exploration: a picture much like the given one, seen from about the same place. It is the best of
+// several, so that the variations are good ones and differ from those chosen before. If none can be
+// drawn, it is the original.
+template <typename Stopped>
+View chooseVariation(random_device& rd, int candidates, const View& original, float amount, vector<vector<float>>& chosen, Stopped stopped)
+{
+  vector<View> views(candidates, original);
+  for (View& view : views)
+  {
+    rng().seed(rd());
+    const bool move = chance(.5f);
+    if (!move || chance(.8f)) view.recipe.variations.push_back({ rd(), amount });
+    if (!move) continue;
+    // mostly closer
+    const Frame& f = original.frame;
+    float zoom = powf(2, randrange(-.5f, 1.2f) * (.5f + amount));
+    const float reach = .25f + .5f * amount;
+    const float w = (f.xmax - f.xmin) / 2, h = (f.ymax - f.ymin) / 2;
+    if (zoom > 1 && std::min(w, h) / zoom < .06f) zoom = 1; // float coordinates run out of digits
+    const float x = (f.xmin + f.xmax) / 2 + reach * w * randfloat2(), y = (f.ymin + f.ymax) / 2 + reach * h * randfloat2();
+    view.frame = { x - w / zoom, x + w / zoom, y - h / zoom, y + h / zoom };
+  }
+  vector<float> scores(candidates, -numeric_limits<float>::infinity());
+  vector<vector<float>> looks(candidates);
+
+  #pragma omp parallel for schedule(dynamic)
+  for (int i = 0; i < candidates; ++i)
+  {
+    if (stopped()) continue;
+    const Picture picture = views[i].recipe.Draw();
+    if (!picture.Valid()) continue;
+    const Scores score = picture.Score(views[i].frame);
+    looks[i] = score.look;
+    scores[i] = score.total - .5f * likeness(score.look, chosen);
+  }
+  const size_t best = max_element(scores.begin(), scores.end()) - scores.begin();
+  if (looks[best].empty()) return original;
+  chosen.push_back(looks[best]);
+  return views[best];
 }

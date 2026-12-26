@@ -15,6 +15,13 @@ enum class Kind { Waves, Mirror, Kaleidoscope, Spirals, Older, Grids };
 const int kindCount = 6;
 const char* const kindNames[kindCount] = { "waves", "mirror", "kaleidoscope", "spirals", "older", "grids" };
 
+// A small change to a picture. Several, one after the other, lead away from it step by step.
+struct Variation
+{
+  unsigned int seed;
+  float amount; // 0 (nothing) to about 1
+};
+
 // Everything a seed stands for: the formula, the warp and the colours.
 class Picture
 {
@@ -90,8 +97,7 @@ class Picture
     p.accentPhase = randrange(0, 6.2832f);
   }
 
-  // returns false if the formula cannot be drawn
-  bool MakePattern(sheets::Kind kind, int depth)
+  void MakePattern(sheets::Kind kind, int depth)
   {
     pattern.reset(new sheets::Pattern(kind, depth));
     p.warp = pattern->warp;
@@ -101,6 +107,32 @@ class Picture
     p.accentX = pattern->accentX;
     p.accentY = pattern->accentY;
     p.accentPhase = pattern->accentPhase;
+  }
+
+  void Vary(const Variation& variation)
+  {
+    const float amount = variation.amount;
+    rng().seed(variation.seed);
+    if (pattern) pattern->Vary(amount);
+    else
+    {
+      RandomFunction::Changes changes;
+      formula->Vary(amount, changes);
+    }
+    p.warp = p.warp > 0 ? p.warp * stretch(amount) : chance(.3f * amount) ? randrange(.2f, .7f) : 0;
+    for (int i = 0; i < 3; ++i)
+    {
+      p.warpX[i] += drift((i < 2 ? .2f : 2.f) * amount);
+      p.warpY[i] += drift((i < 2 ? .2f : 2.f) * amount);
+    }
+    if (!pattern) p.evenness = std::max(.2f, std::min(1.f, p.evenness + drift(.5f * amount)));
+    p.accentPhase += drift(3 * amount);
+    coloring->Vary(amount);
+  }
+
+  // returns false if the formula cannot be drawn
+  bool FitPattern()
+  {
     return pattern->Fit(Sample(home, [this](float x, float y)
     {
       return Bent(x, y, [this](float u, float v) { return pattern->Shape(u, v); });
@@ -110,13 +142,14 @@ class Picture
 public:
   static const int sampleSize = 192; // the grid used for scoring and for fitting the colours
 
-  Picture(unsigned int seed, int depth, const Look& look, Kind kind = Kind::Waves)
+  Picture(unsigned int seed, int depth, const Look& look, Kind kind = Kind::Waves, const vector<Variation>& variations = {})
   {
     rng().seed(seed);
-    const bool drawable = kind == Kind::Waves || MakePattern((sheets::Kind)((int)kind - 1), depth);
     if (kind == Kind::Waves) MakeWaves(depth);
+    else MakePattern((sheets::Kind)((int)kind - 1), depth);
     coloring.reset(new PaletteColoring(look));
-    if (!drawable) return;
+    for (const Variation& v : variations) Vary(v);
+    if (pattern && !FitPattern()) return;
     // always fitted to the same frame, so that another one shows another part of the same picture
     homeSample = Sample(home);
     valid = levels.Fit(homeSample);

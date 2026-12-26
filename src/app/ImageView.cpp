@@ -26,35 +26,33 @@ ImageView::ImageView(QWidget* parent) : QWidget(parent)
   });
 }
 
-void ImageView::show(const Tile& tile)
+void ImageView::show(const Tile& tile, const Frame& frame)
 {
   picture_ = tile.picture;
   rough_ = {};
-  sharp_ = { tile.image, home, 0 }; // until the first drawing is ready
+  whole_ = tile.frame;
+  sharp_ = { tile.image, whole_, 0 }; // until the first drawing is ready
   first_ = 0;
-  reset();
+  look(frame);
 }
 
-void ImageView::reset()
+void ImageView::reset() { look(whole_); }
+
+void ImageView::look(const Frame& frame)
 {
-  centre_ = { (home.xmin + home.xmax) / 2, (home.ymin + home.ymax) / 2 };
-  span_ = homeSpan;
+  centre_ = { ((double)frame.xmin + frame.xmax) / 2, ((double)frame.ymin + frame.ymax) / 2 };
+  const double w = (double)frame.xmax - frame.xmin, h = (double)frame.ymax - frame.ymin;
+  span_ = std::max(w / std::max(1, width()), h / std::max(1, height())) * std::min(width(), height());
   update();
 }
 
 double ImageView::magnification() const { return homeSpan / span_; }
 
-Frame ImageView::frame(QSizeF size) const
+Frame ImageView::frame() const
 {
   const double unit = span_ / std::max(1, std::min(width(), height())) / 2;
-  const double w = size.width() * unit, h = size.height() * unit;
+  const double w = width() * unit, h = height() * unit;
   return { (float)(centre_.x() - w), (float)(centre_.x() + w), (float)(centre_.y() - h), (float)(centre_.y() + h) };
-}
-
-Frame ImageView::square() const
-{
-  const double side = std::min(width(), height());
-  return frame(QSizeF(side, side));
 }
 
 void ImageView::update()

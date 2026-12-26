@@ -37,7 +37,7 @@ endif()
 find_package(Qt6 QUIET COMPONENTS Widgets)
 if(Qt6_FOUND)
   add_executable(ImageGeneratorApp MACOSX_BUNDLE WIN32
-    app/main.cpp app/MainWindow.cpp app/SheetPage.cpp app/ImagePage.cpp app/ImageView.cpp app/Workers.cpp)
+    app/main.cpp app/MainWindow.cpp app/SheetPage.cpp app/ImagePage.cpp app/SaveDialog.cpp app/ImageView.cpp app/Workers.cpp)
   set_target_properties(ImageGeneratorApp PROPERTIES
     AUTOMOC ON
     CXX_STANDARD 20

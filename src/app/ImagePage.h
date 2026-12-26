@@ -15,13 +15,15 @@ public:
   explicit ImagePage(QWidget* parent = nullptr);
   ~ImagePage() override;
 
-  void show(const Tile& tile, int index, int count);
+  // variation: the picture is on a sheet of variations, where new ones don't belong
+  void show(const Tile& tile, const Frame& frame, int index, int count, bool variation);
   void setPlace(int index, int count); // on the contact sheet
 
 signals:
   void back();
   void step(int by); // to another picture of the sheet
   void made(const Tile& tile);
+  void explore(const View& view);
 
 protected:
   void keyPressEvent(QKeyEvent* event) override;

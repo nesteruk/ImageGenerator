@@ -42,7 +42,7 @@ namespace
   };
 }
 
-SheetPage::SheetPage(QWidget* parent) : QWidget(parent)
+SheetPage::SheetPage(std::shared_ptr<const View> original, QWidget* parent) : QWidget(parent), original_(original)
 {
   number_ = new QSpinBox;
   number_->setRange(1, 300);
@@ -63,6 +63,12 @@ SheetPage::SheetPage(QWidget* parent) : QWidget(parent)
   style_->addItem("Smooth", true);
   style_->addItem("Flat", false);
 
+  amount_ = new QComboBox;
+  amount_->addItem("Small", .1f);
+  amount_->addItem("Medium", .25f);
+  amount_->addItem("Large", .6f);
+  amount_->setCurrentIndex(1);
+
   button_ = new QPushButton;
   button_->setShortcut(QKeySequence("Ctrl+G"));
   progress_ = new QLabel;
@@ -81,10 +87,23 @@ SheetPage::SheetPage(QWidget* parent) : QWidget(parent)
     bar->addWidget(widget);
     bar->addSpacing(8);
   };
-  field("Images", number_);
-  field("Pattern", kind_);
-  field("Colours", colors_);
-  field("Style", style_);
+  if (explores())
+  {
+    auto* back = new QPushButton("‹ Back to image");
+    back->setToolTip("Leave these variations (Esc)");
+    connect(back, &QPushButton::clicked, this, &SheetPage::back);
+    bar->addWidget(back);
+    bar->addSpacing(8);
+  }
+  field(explores() ? "Variations" : "Images", number_);
+  for (QComboBox* box : { kind_, colors_, style_, amount_ })
+    if ((box == amount_) == explores())
+      field(box == kind_ ? "Pattern" : box == colors_ ? "Colours" : box == style_ ? "Style" : "Changes", box);
+    else
+    {
+      box->setParent(this);
+      box->hide();
+    }
   bar->addWidget(button_);
   bar->addWidget(progress_);
   bar->addStretch();
@@ -102,6 +121,8 @@ SheetPage::SheetPage(QWidget* parent) : QWidget(parent)
   list_->setItemDelegate(new TileDelegate(list_));
   list_->viewport()->installEventFilter(this);
   list_->installEventFilter(this);
+
+  setFocusProxy(list_);
 
   auto* layout = new QVBoxLayout(this);
   layout->addLayout(bar);
@@ -135,8 +156,9 @@ void SheetPage::generate()
   tiles_.clear();
   list_->clear();
   made_ = 0;
-  wanted_ = number_->value();
-  maker_.make({ wanted_, kind_->currentData().toInt(), { style_->currentData().toBool(), -1, colors_->currentData().toInt() } });
+  wanted_ = number_->value() + (explores() ? 1 : 0); // the original comes first, to compare with
+  maker_.make({ number_->value(), kind_->currentData().toInt(), { style_->currentData().toBool(), -1, colors_->currentData().toInt() },
+    original_, amount_->currentData().toFloat() });
   showProgress();
   emit changed();
 }
@@ -146,7 +168,7 @@ int SheetPage::add(const Tile& tile)
   tiles_.push_back(tile);
   auto* item = new QListWidgetItem;
   item->setData(Qt::DecorationRole, QPixmap::fromImage(tile.image));
-  item->setToolTip(describe(tile.recipe));
+  item->setToolTip(explores() && count() == 1 ? "The original" : describe(tile.recipe));
   item->setSizeHint(list_->gridSize());
   list_->addItem(item);
   emit changed();
@@ -182,6 +204,11 @@ void SheetPage::arrange()
 bool SheetPage::eventFilter(QObject* object, QEvent* event)
 {
   if (event->type() == QEvent::Resize) arrange();
+  if (object == list_ && event->type() == QEvent::KeyPress && explores() && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape)
+  {
+    emit back();
+    return true;
+  }
   if (object == list_ && event->type() == QEvent::KeyPress && list_->currentRow() >= 0)
   {
     const int key = static_cast<QKeyEvent*>(event)->key(); // on the Mac the list itself ignores Return

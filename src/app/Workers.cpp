@@ -3,6 +3,7 @@
 namespace
 {
   const int candidates = 128;  // to choose each picture from
+  const int variationCandidates = 16; // enough to leave out the failures; more would only drift away
   const int tilePixels = 480;
 
   // leaves some of the cores to the rest of the app
@@ -32,7 +33,9 @@ QString kindTitle(Kind kind)
 
 QString describe(const Recipe& recipe)
 {
-  return QString("%1, seed %2").arg(kindTitle(recipe.kind)).arg(recipe.seed);
+  QString text = QString("%1, seed %2").arg(kindTitle(recipe.kind)).arg(recipe.seed);
+  if (!recipe.variations.empty()) text += ", varied";
+  return text;
 }
 
 QString commandLine(const Recipe& recipe, const Frame& frame)
@@ -41,6 +44,8 @@ QString commandLine(const Recipe& recipe, const Frame& frame)
     .arg(recipe.seed).arg(recipe.look.smooth ? "smooth" : "flat");
   if (recipe.look.colors >= 0) line += " --colors " + (recipe.look.colors ? QString::number(recipe.look.colors) : QString("many"));
   if (recipe.look.vividness >= 0) line += " --vivid " + QString::number(recipe.look.vividness, 'g', 9);
+  if (!recipe.variations.empty()) line += " --vary";
+  for (const Variation& v : recipe.variations) line += " " + QString::number(v.seed) + " " + QString::number(v.amount, 'g', 9);
   line += " --f";
   for (float edge : { frame.xmin, frame.xmax, frame.ymin, frame.ymax }) line += " " + QString::number(edge, 'g', 9);
   return line;
@@ -64,24 +69,46 @@ void TileMaker::stop()
 void TileMaker::run()
 {
   useCores(2);
+  if (order_.original) makeVariations();
+  else makeNew();
+}
+
+bool TileMaker::deliver(const View& view)
+{
+  auto picture = std::make_shared<const Picture>(view.recipe.Draw());
+  if (stopped_ || !picture->Valid()) return false;
+  const QImage image = draw(*picture, view.frame, { tilePixels, tilePixels }, 2, [this] { return stopped_.load(); });
+  if (stopped_) return false;
+  emit made({ view.recipe, picture, view.frame, image }, run_);
+  return true;
+}
+
+void TileMaker::makeNew()
+{
   random_device rd;
   vector<vector<float>> chosen; // what the pictures so far look like
-  const auto stopped = [this] { return stopped_.load(); };
   for (int made = 0; made < order_.count && !stopped_;)
   {
     Recipe recipe = { 0, 6, order_.look, order_.kind < 0 ? mixedKind(rd) : (Kind)order_.kind };
     // simpler formulas suit these kinds too; the contact sheets used the same depths
     if (recipe.kind == Kind::Spirals) recipe.depth = 4;
     else if (recipe.kind != Kind::Waves) recipe.depth = 4 + rd() % 3;
-    recipe.seed = chooseSeed(rd, candidates, recipe, home, chosen, stopped);
-    if (stopped_) break;
+    recipe.seed = chooseSeed(rd, candidates, recipe, home, chosen, [this] { return stopped_.load(); });
+    if (stopped_) return;
+    if (deliver({ recipe, home })) ++made;
+  }
+}
 
-    auto picture = std::make_shared<const Picture>(recipe.seed, recipe.depth, recipe.look, recipe.kind);
-    if (!picture->Valid()) continue; // every candidate failed
-    const QImage image = draw(*picture, home, { tilePixels, tilePixels }, 2, stopped);
-    if (stopped_) break;
-    ++made;
-    emit this->made({ recipe, picture, image }, run_);
+void TileMaker::makeVariations()
+{
+  random_device rd;
+  vector<vector<float>> chosen;
+  deliver(*order_.original);
+  for (int made = 0; made < order_.count && !stopped_;)
+  {
+    const View view = chooseVariation(rd, variationCandidates, *order_.original, order_.amount, chosen, [this] { return stopped_.load(); });
+    if (stopped_) return;
+    if (deliver(view)) ++made;
   }
 }
 

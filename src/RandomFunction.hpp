@@ -164,6 +164,66 @@ public:
     }
   }
 
+  // What a variation has done so far. Parts that shared a direction, a centre or a whole
+  // part go on sharing it, or the formula would lose its order.
+  struct Changes
+  {
+    set<RandomFunction*> done;
+    map<pair<float, float>, pair<float, float>> moved;
+  };
+
+  // Changes the numbers a little, and now and then a function. amount: 0 (nothing) to about 1.
+  void Vary(float amount, Changes& changes)
+  {
+    if (!changes.done.insert(this).second) return;
+    const pair<float, float> place(x, y);
+    if (type == Axis && !changes.moved.count(place))
+    {
+      const float angle = atan2f(y, x) + drift(.5f * amount);
+      changes.moved[place] = { cosf(angle), sinf(angle) };
+    }
+    if ((type == Rings || type == Spokes || type == Echo || type == Fold) && !changes.moved.count(place))
+      changes.moved[place] = { x + drift(3 * amount), y + drift(3 * amount) };
+    if (changes.moved.count(place))
+    {
+      x = changes.moved[place].first;
+      y = changes.moved[place].second;
+    }
+
+    switch (type)
+    {
+    case Spokes: // whole numbers only
+      if (chance(.4f * amount))
+      {
+        const float more = this->amount + (randint(2) ? 1 : -1);
+        if (more != 0) this->amount = more;
+      }
+      break;
+    case Echo:
+      if (index == 2) this->amount *= stretch(amount);
+      else if (chance(.3f * amount))
+      {
+        index = 3 + randint(4);
+        this->amount = 6.2832f / index;
+      }
+      break;
+    case Fold:
+      if (chance(.3f * amount)) index = 1 + randint(6);
+      break;
+    case Shape:
+      if (chance(.3f * amount)) index = randint(sizeof(waveFunctions) / sizeof(waveFunctions[0]));
+      break;
+    case Waves:
+      if (chance(.3f * amount)) index = randint(sizeof(waveCombinations) / sizeof(waveCombinations[0]));
+      break;
+    default:
+      this->amount *= stretch(.6f * amount);
+      phase += drift(3 * amount);
+    }
+    for (const Part& p : part)
+      if (p) p->Vary(amount, changes);
+  }
+
   bool Has(Type wanted) const
   {
     for (const Part& p : part)

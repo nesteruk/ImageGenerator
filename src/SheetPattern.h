@@ -81,6 +81,7 @@ namespace sheets
     Type type;
     int index = 0;
     float value = 0;
+    float scale = 1, shift = 0; // of an input; only variations have others
     unique_ptr<Tree> lhs, rhs;
   public:
     explicit Tree(int depth)
@@ -129,9 +130,24 @@ namespace sheets
       {
       case Unary: return pool.unary[index](lhs->Eval(pool, inputs));
       case Binary: return pool.binary[index](lhs->Eval(pool, inputs), rhs->Eval(pool, inputs));
-      case Input: return inputs[index];
+      case Input: return inputs[index] * scale + shift;
       default: return value;
       }
+    }
+
+    // see RandomFunction::Vary
+    void Vary(float amount)
+    {
+      if (type == Constant) value += drift(amount);
+      if (type == Input)
+      {
+        scale *= stretch(.5f * amount);
+        shift += drift(1.5f * amount);
+      }
+      if (type == Unary && chance(.2f * amount)) index = randint(unaryCount);
+      if (type == Binary && chance(.2f * amount)) index = randint(binaryCount);
+      if (lhs) lhs->Vary(amount);
+      if (rhs) rhs->Vary(amount);
     }
 
     void Print(ostream& os) const
@@ -309,6 +325,48 @@ namespace sheets
         tilt = randrange(0, 3.1416f);
         way = randrange(0, 6.2832f);
         period = randrange(3, 6);
+      }
+    }
+
+    // see RandomFunction::Vary
+    void Vary(float amount)
+    {
+      shape->Vary(amount);
+      centreX += drift(3 * amount);
+      centreY += drift(3 * amount);
+      detail.amount *= stretch(amount);
+      detail.rings *= stretch(amount);
+      detail.phase += drift(3 * amount);
+      for (int i = 0; i < 2; ++i)
+      {
+        const float s = stretch(.5f * amount);
+        detail.waveX[i] *= s;
+        detail.waveY[i] *= s;
+      }
+      // all the waves of a grid together, so that it keeps its shape
+      const float s = stretch(.6f * amount), turn = drift(amount);
+      for (int i = 0; i < 3; ++i)
+      {
+        const float x = lattice.waveX[i], y = lattice.waveY[i];
+        lattice.waveX[i] = s * (x * cosf(turn) - y * sinf(turn));
+        lattice.waveY[i] = s * (x * sinf(turn) + y * cosf(turn));
+      }
+      const float way = drift(2 * amount), x = lattice.directionX, y = lattice.directionY;
+      lattice.directionX = x * cosf(way) - y * sinf(way);
+      lattice.directionY = x * sinf(way) + y * cosf(way);
+      lattice.bend += drift(.4f * amount);
+      lattice.strength *= stretch(.5f * amount) / s;
+      lattice.peak += drift(.4f * amount);
+      lattice.width *= stretch(.6f * amount);
+      lattice.offset += drift(3 * amount);
+      lattice.drift *= stretch(.6f * amount);
+      if (kind == Mirror || kind == Kaleidoscope || kind == Spirals)
+      {
+        if (chance(.4f * amount)) fold = std::max(2.f, fold + (randint(2) ? 1 : -1)); // a whole number, or there is a seam
+        twist += drift(.6f * amount);
+        tilt += drift(amount);
+        this->way += drift(amount);
+        period *= stretch(.5f * amount);
       }
     }
 

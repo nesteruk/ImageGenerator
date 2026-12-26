@@ -12,13 +12,13 @@ class ImageView : public QWidget
 public:
   explicit ImageView(QWidget* parent = nullptr);
 
-  void show(const Tile& tile);
-  void reset();                                // the whole image, as on the contact sheet
+  void show(const Tile& tile, const Frame& frame); // frame is where to start
+  void reset();                                // as on the contact sheet
   void zoom(double factor, QPointF around);    // in widget coordinates; the point stays where it is
   void zoom(double factor) { zoom(factor, rect().center()); }
   double magnification() const;                // 1 is the whole image
-  Frame frame() const { return frame(size()); }
-  Frame square() const;                        // the largest square in the middle of the view
+  Frame frame() const;
+  void look(const Frame& frame);               // all of it is visible, in the middle
 
 signals:
   void moved();
@@ -37,11 +37,11 @@ protected:
 private:
   struct Drawing { QImage image; Frame frame; int number = 0; };
 
-  Frame frame(QSizeF size) const;
   void pan(QPointF pixels);
   void update();
 
   std::shared_ptr<const Picture> picture_;
+  Frame whole_ = home;      // what the contact sheet shows
   QPointF centre_;          // in the coordinates of the formula
   double span_ = 12;        // what the shorter side of the view covers
   Drawing rough_, sharp_;

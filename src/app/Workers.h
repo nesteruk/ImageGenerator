@@ -15,7 +15,8 @@ struct Tile
 {
   Recipe recipe;
   std::shared_ptr<const Picture> picture;
-  QImage image; // of the home frame
+  Frame frame;  // what the sheet shows of it
+  QImage image; // of that frame
 };
 
 QString kindTitle(Kind kind);
@@ -33,6 +34,9 @@ public:
     int count;
     int kind; // of enum Kind, or -1 for a mixture
     Look look;
+    // for exploration: count variations of this view, after the view itself
+    std::shared_ptr<const View> original = nullptr;
+    float amount = 0;
   };
 
   explicit TileMaker(QObject* parent = nullptr) : QThread(parent) {}
@@ -50,6 +54,10 @@ protected:
   void run() override;
 
 private:
+  void makeNew();
+  void makeVariations();
+  bool deliver(const View& view); // false if the picture cannot be drawn, or the order was dropped
+
   Order order_ = {};
   int run_ = 0;
   std::atomic<bool> stopped_{ false };

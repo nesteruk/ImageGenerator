@@ -158,6 +158,18 @@ public:
     hueSwing *= .25f; // one tone has to stay one tone
   }
 
+  virtual void Vary(float amount) override
+  {
+    // all hues together, so that they still go with each other
+    const float turn = drift(1.2f * amount), light = drift(.12f * amount);
+    for (color& c : stops)
+    {
+      const float middle = std::max(0.f, 4 * c[0] * (1 - c[0])); // near-black and near-white stay
+      c = {{ c[0] + light * middle, c[1] * cosf(turn) - c[2] * sinf(turn), c[1] * sinf(turn) + c[2] * cosf(turn) }};
+    }
+    vividness = std::max(0.f, std::min(1.f, vividness + drift(amount)));
+  }
+
   virtual void Value(float level, float accent, float &r, float &g, float &b) const override
   {
     // a slow drift of light and hue across the image

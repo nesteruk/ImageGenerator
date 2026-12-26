@@ -1,9 +1,5 @@
-#include <QComboBox>
-#include <QDialog>
-#include <QDialogButtonBox>
 #include <QDir>
 #include <QFileDialog>
-#include <QFormLayout>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -18,6 +14,7 @@
 #include <QVBoxLayout>
 
 #include "ImagePage.h"
+#include "SaveDialog.h"
 
 ImagePage::ImagePage(QWidget* parent) : QWidget(parent)
 {
@@ -37,16 +34,18 @@ ImagePage::ImagePage(QWidget* parent) : QWidget(parent)
   previous_ = button("‹", "Previous image of the sheet", QKeySequence("Ctrl+["), [this] { emit step(-1); });
   next_ = button("›", "Next image of the sheet", QKeySequence("Ctrl+]"), [this] { emit step(1); });
   another_ = button("New image", "Make another image with the same pattern and colour settings; it is added to the sheet", QKeySequence("Ctrl+N"), [this] { another(); });
+  button("Explore", "Make a sheet of variations of what is shown", QKeySequence("Ctrl+E"), [this] { emit explore({ tile_.recipe, crop(view_->frame(), 1) }); });
   bar->addSpacing(12);
   button("−", "Zoom out", QKeySequence("Ctrl+-"), [this] { view_->zoom(1 / 1.5); });
   button("+", "Zoom in", QKeySequence("Ctrl+="), [this] { view_->zoom(1.5); });
   button("Whole image", "Reset zoom and position", QKeySequence("Ctrl+0"), [this] { view_->reset(); });
   bar->addSpacing(12);
   save_ = button("Save…", "Save what is shown, at any size", QKeySequence::Save, [this] { save(); });
-  bar->addStretch();
   state_ = new QLabel;
+  state_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+  state_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred); // a long text must not widen the window
   state_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-  bar->addWidget(state_);
+  bar->addWidget(state_, 1);
 
   view_ = new ImageView;
   auto* layout = new QVBoxLayout(this);
@@ -69,13 +68,14 @@ ImagePage::~ImagePage()
   saving_->wait();
 }
 
-void ImagePage::show(const Tile& tile, int index, int count)
+void ImagePage::show(const Tile& tile, const Frame& frame, int index, int count, bool variation)
 {
   maker_.stop(); // a new image must not replace the one just picked
   another_->setEnabled(true);
+  another_->setVisible(!variation);
   tile_ = tile;
   setPlace(index, count);
-  view_->show(tile);
+  view_->show(tile, frame);
   view_->setFocus();
 }
 
@@ -105,31 +105,12 @@ void ImagePage::another()
 void ImagePage::save()
 {
   if (saving_) return;
-  QDialog dialog(this);
-  dialog.setWindowTitle("Save image");
-  auto* shape = new QComboBox;
-  shape->addItem("As in the window");
-  shape->addItem("Square, from the middle");
-  auto* size = new QComboBox;
-  for (int pixels : { 1024, 2048, 4096, 8192 }) size->addItem(QString("%1 pixels").arg(pixels), pixels);
-  QSettings settings;
-  shape->setCurrentIndex(settings.value("saveShape", 0).toInt());
-  size->setCurrentIndex(settings.value("saveSize", 2).toInt());
-  auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
-  connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-  connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-  auto* form = new QFormLayout(&dialog);
-  form->addRow("Shape", shape);
-  form->addRow("Longer side", size);
-  form->addRow(buttons);
+  SaveDialog dialog(tile_, view_->frame(), this);
   if (dialog.exec() != QDialog::Accepted) return;
-  settings.setValue("saveShape", shape->currentIndex());
-  settings.setValue("saveSize", size->currentIndex());
+  const QSize pixels = dialog.pixels();
+  const Frame frame = dialog.frame();
 
-  const Frame frame = shape->currentIndex() ? view_->square() : view_->frame();
-  const double longer = size->currentData().toInt(), w = frame.xmax - frame.xmin, h = frame.ymax - frame.ymin;
-  const QSize pixels(std::max(1, qRound(longer * std::min(1., w / h))), std::max(1, qRound(longer * std::min(1., h / w))));
-
+  QSettings settings;
   const QString folder = settings.value("saveFolder", QStandardPaths::writableLocation(QStandardPaths::PicturesLocation)).toString();
   const QString file = QFileDialog::getSaveFileName(this, "Save image",
     QDir(folder).filePath(QString("%1-%2.png").arg(kindNames[(int)tile_.recipe.kind]).arg(tile_.recipe.seed)), "PNG images (*.png)");
