@@ -1,79 +1,34 @@
 #include "stdafx.h"
-#include "Picture.h"
+#include "Generator.h"
+#include "lodepng.h"
+#include <boost/program_options.hpp>
 namespace po = boost::program_options;
-
-inline uint8_t toByte(float linear)
-{
-  float c = linear <= .0031308f ? 12.92f * linear : 1.055f * powf(linear, 1 / 2.4f) - .055f;
-  return (uint8_t)(255 * c + .5f);
-}
-
-// smoothing is the number of samples per pixel in each direction
-vector<uint8_t> render(const Picture& picture, int size, int smoothing)
-{
-  vector<uint8_t> image((size_t)size * size * 3);
-  const float step = 1.f / (size * smoothing);
-
-  #pragma omp parallel for schedule(dynamic)
-  for (int j = 0; j < size; ++j)
-  {
-    for (int i = 0; i < size; ++i)
-    {
-      float sum[3] = {};
-      for (int v = 0; v < smoothing; ++v)
-      {
-        for (int u = 0; u < smoothing; ++u)
-        {
-          float r, g, b;
-          picture.Color((i * smoothing + u + .5f) * step, (j * smoothing + v + .5f) * step, r, g, b);
-          sum[0] += r;
-          sum[1] += g;
-          sum[2] += b;
-        }
-      }
-      size_t k = ((size_t)j * size + i) * 3;
-      for (int c = 0; c < 3; ++c)
-        image[k + c] = toByte(sum[c] / (smoothing * smoothing));
-    }
-  }
-  return image;
-}
-
-// draws small versions of several random pictures and returns the seed of the best one
-unsigned int chooseSeed(random_device& rd, int candidates, int depth, const Frame& frame)
-{
-  vector<unsigned int> seeds(candidates);
-  for (auto& s : seeds) s = rd();
-  vector<float> scores(candidates, -numeric_limits<float>::infinity());
-
-  #pragma omp parallel for schedule(dynamic)
-  for (int i = 0; i < candidates; ++i)
-  {
-    Picture picture(seeds[i], depth, frame);
-    if (picture.Valid()) scores[i] = picture.Score().total;
-  }
-  return seeds[max_element(scores.begin(), scores.end()) - scores.begin()];
-}
 
 int main(int ac, char* av[])
 {
-  Frame frame = { -6.f, 6.f, -6.f, 6.f };
+  Frame frame = home;
   int size;
   int imagesToGenerate;
   int candidates;
   int depth;
   int smoothing;
   int threads;
+  string style, colors, kindName;
+  float vividness = -1; // each seed has its own
 
   po::options_description desc("generator options");
   desc.add_options()
     ("help", "show some help")
     ("n", po::value<int>(&imagesToGenerate)->default_value(1), "number of images to generate")
-    ("c", po::value<int>(&candidates)->default_value(32), "candidates to choose each image from (1 = no choosing)")
-    ("d", po::value<int>(&depth)->default_value(6), "function depth")
+    ("c", po::value<int>(&candidates)->default_value(128), "candidates to choose each image from (1 = no choosing)")
+    ("d", po::value<int>(&depth)->default_value(6), "most levels in a formula; simple ones are more common")
     ("z", po::value<int>(&size)->default_value(512), "size of image to generate (w/h)")
     ("a", po::value<int>(&smoothing)->default_value(3), "smoothing: samples per pixel in each direction (1 = off, fastest)")
     ("f", po::value<vector<float>>()->multitoken(), "frame (xmin xmax ymin ymax) in which to generate")
+    ("kind", po::value<string>(&kindName)->default_value("waves"), "waves, mirror, kaleidoscope, spirals, older, grids or mixed; with --s, the kind the seed was made for")
+    ("style", po::value<string>(&style)->default_value("smooth"), "smooth (continuous fades) or flat (bands of colour)")
+    ("colors", po::value<string>(&colors), "1, 2 or 3 hues, or many (palettes of five colours); by default it varies with the seed, mostly 1")
+    ("vivid", po::value<float>(&vividness), "colour strength, 0 (muted) to 1 (vivid); by default it varies with the seed")
     ("s", po::value<unsigned int>(), "rng seed; draws exactly that image")
     ("t", po::value<int>(&threads), "number of threads (default: all cores)");
 
@@ -102,6 +57,30 @@ int main(int ac, char* av[])
     return 1;
   }
 
+  if (style != "smooth" && style != "flat")
+  {
+    cout << "--style must be smooth or flat" << endl;
+    return 1;
+  }
+
+  if (vm.count("vivid") && !(vividness >= 0 && vividness <= 1))
+  {
+    cout << "--vivid must be from 0 to 1" << endl;
+    return 1;
+  }
+  if (vm.count("colors") && colors != "1" && colors != "2" && colors != "3" && colors != "many")
+  {
+    cout << "--colors must be 1, 2, 3 or many" << endl;
+    return 1;
+  }
+  const int kindIndex = find(kindNames, kindNames + kindCount, kindName) - kindNames;
+  if (kindIndex == kindCount && (kindName != "mixed" || vm.count("s")))
+  {
+    cout << "--kind must be waves, mirror, kaleidoscope, spirals, older or grids, or mixed without --s" << endl;
+    return 1;
+  }
+  const Look look = { style == "smooth", vividness, colors.empty() ? -1 : colors == "many" ? 0 : colors[0] - '0' };
+
 #ifdef _OPENMP
   if (vm.count("t")) omp_set_num_threads(std::max(1, threads));
 #endif
@@ -118,13 +97,16 @@ int main(int ac, char* av[])
   }
 
   random_device rd;
+  vector<vector<float>> chosen; // what the pictures of this run look like
   const bool fixedSeed = vm.count("s") > 0;
   if (fixedSeed) imagesToGenerate = 1; // the same seed always gives the same image
 
   while (imagesToGenerate > 0)
   {
-    unsigned int seed = fixedSeed ? vm["s"].as<unsigned int>() : chooseSeed(rd, candidates, depth, frame);
-    Picture picture(seed, depth, frame);
+    Recipe recipe = { 0, depth, look, kindIndex < kindCount ? (Kind)kindIndex : mixedKind(rd) };
+    recipe.seed = fixedSeed ? vm["s"].as<unsigned int>() : chooseSeed(rd, candidates, recipe, frame, chosen);
+    const unsigned int seed = recipe.seed;
+    const Picture picture = recipe.Draw();
     if (!picture.Valid())
     {
       if (!fixedSeed) continue; // every candidate failed, so draw new ones
@@ -132,13 +114,14 @@ int main(int ac, char* av[])
       return 1;
     }
 
-    cout << endl << "Render started with seed " << seed << endl;
+    cout << endl << "Render started with seed " << seed << " (" << kindNames[(int)recipe.kind] << ")" << endl;
     cout << picture.Formula() << endl;
-    auto score = picture.Score();
-    cout << "score: " << score.total << " (elements " << score.elements << ", specks " << score.specks
-      << ", repetition " << score.repetition << ", largest colour " << score.largestBand << ")" << endl;
+    auto score = picture.Score(frame);
+    cout << "score: " << score.total << " (cells " << score.cells << ", order " << score.order << ", stripes " << score.stripes << ", turning " << score.turning << ", sizes " << score.sizes
+      << ", detail " << score.detail << ", unevenness " << score.unevenness << ", roughness " << score.roughness
+      << ", largest colour " << score.largestBand << ")" << endl;
 
-    auto image = render(picture, size, smoothing);
+    auto image = render(picture, frame, size, size, smoothing);
     auto filename = to_string(seed) + ".png";
     unsigned int error = lodepng_encode24_file(filename.c_str(), image.data(), size, size);
     if (error)

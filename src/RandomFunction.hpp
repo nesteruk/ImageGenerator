@@ -3,142 +3,181 @@
 #include "Random.h"
 #include "functions.h"
 
-#define UNARY 0
-#define BINARY 1
-#define TERMINALINDEX 2
-#define TERMINALVALUE 3
+// The directions and centres that the parts of one formula share, so that they line up.
+struct Layout
+{
+  float direction[3];
+  float centreX[2], centreY[2];
+};
 
+// A random formula: a tree that turns a point into a wave (see functions.h).
 class RandomFunction
 {
-  int type;
-  int index;
-  float value;
-  RandomFunction *lhs;
-  RandomFunction *rhs;
-  size_t unaryFunctionCount;
-  size_t binaryFunctionCount;
-  bool vectorize;
 public:
-  RandomFunction(int count, int depth)
-  {
-    unaryFunctionCount = unaryFunctions.size();
-    binaryFunctionCount = binaryFunctions.size();
+  enum Type { Axis, Rings, Spokes, Phases, Bend, Shape, Waves, Contours, Blend, Echo, Fold };
+  typedef shared_ptr<RandomFunction> Part;
 
-    lhs = nullptr;
-    rhs = nullptr;
-    int r = randint(100);
-    if (depth < 2)
+  Type type;
+  int index = 0;                    // into the pool of functions, or the number of echoes or folds
+  float pace;                       // the most it changes over a unit of distance, roughly
+  float phase = 0, amount = 0;      // what these and x, y mean depends on the type
+  float x = 0, y = 0;
+  Part part[3];
+
+  // The parts made so far can be used again, which gives a formula more order.
+  struct Maker
+  {
+    Layout layout;
+    vector<Part> made;
+    bool symmetric = false; // once is enough
+
+    // folding the angle around a centre would leave a cut, so not every place can have spokes
+    Part Leaf(float pace, bool spokes)
     {
-      if (r < 10)
+      int roll = randint(spokes ? 100 : 84);
+      auto f = make_shared<RandomFunction>(roll < 68 ? Axis : roll < 84 ? Rings : Spokes, pace);
+      int centre = randint(3) / 2;
+      f->x = layout.centreX[centre];
+      f->y = layout.centreY[centre];
+      f->phase = randrange(0, 6.2832f);
+      f->amount = pace * (randint(2) ? 1 : randrange(.8f, 1.2f)); // nearly equal waves interfere
+      if (f->type == Axis)
       {
-        value = randfloat2();
-        type = TERMINALVALUE;
+        float angle = layout.direction[randint(3)] + (randint(3) ? 0 : .25f * randfloat2());
+        f->x = cosf(angle);
+        f->y = sinf(angle);
       }
-      else 
-      {
-        index = randint(count);
-        type = TERMINALINDEX;
-      }
-    } 
-    else 
+      else if (f->type == Spokes) // whole numbers only, or there is a seam
+        f->amount = (randint(2) ? 1 : -1) * std::max(1.f, roundf(pace * randrange(.6f, 2.2f)));
+      return f;
+    }
+
+    Part Phase(int depth, float pace, bool spokes = true)
     {
-      if (r < 2)
+      int roll = randint(100);
+      if (depth < 1 || roll < 35) return Leaf(pace, spokes);
+      auto f = make_shared<RandomFunction>(roll < 65 ? Bend : Phases, pace);
+      if (f->type == Phases)
       {
-        index = randint(count);
-        type = TERMINALINDEX;
+        f->index = randint(sizeof(phaseCombinations) / sizeof(phaseCombinations[0]));
+        spokes = spokes && f->index < 2; // the sums
       }
-      else if(r > 50 && depth < 4 )
+      f->part[0] = Phase(depth - 1, pace * .7f, spokes);
+      if (f->type == Bend)
       {
-        do {
-          delete lhs;
-          lhs = new RandomFunction(count, depth - 1);
-          type = UNARY;
-          index = randint(unaryFunctionCount);
-        } while (lhs->type == TERMINALVALUE);
+        float slower = pace * randrange(.12f, .5f);
+        f->part[1] = Wave(depth - 1, slower);
+        f->amount = randrange(.25f, .9f) * pace / slower;
       }
       else
+        f->part[1] = Phase(depth - 1, pace * .7f, spokes);
+      return f;
+    }
+
+    Part Wave(int depth, float pace)
+    {
+      int roll = randint(100);
+      if (depth > 0 && roll < 10)
+        for (const Part& p : made)
+          if (p->pace < pace * 1.5f && p->pace > pace * .67f) return p;
+      if (depth > 0 && roll >= 88 && symmetric) roll = 50;
+
+      auto f = make_shared<RandomFunction>(depth < 1 || roll < 32 ? Shape : roll < 65 ? Waves : roll < 79 ? Contours : roll < 88 ? Blend : roll < 95 ? Echo : Fold, pace);
+      switch (f->type)
       {
-        do {
-          delete lhs;
-          delete rhs;
-          lhs = new RandomFunction(count, depth - 1);
-          rhs = new RandomFunction(count, depth - 1);
-        } while ((*lhs == *rhs) || 
-          (lhs->type == TERMINALVALUE && rhs->type == TERMINALVALUE));
-        type = BINARY;
-        index = randint(binaryFunctionCount);
+      case Shape:
+        f->part[0] = Phase(depth - 1, pace);
+        f->index = randint(sizeof(waveFunctions) / sizeof(waveFunctions[0]));
+        break;
+      case Waves:
+        f->part[0] = Wave(depth - 1, pace);
+        f->part[1] = Wave(depth - 1, randint(2) ? pace : pace * randrange(.2f, .6f));
+        f->index = randint(sizeof(waveCombinations) / sizeof(waveCombinations[0]));
+        break;
+      case Contours:
+        f->amount = randrange(2.5f, 7);
+        f->phase = randrange(0, 6.2832f);
+        f->part[0] = Wave(depth - 1, pace * 1.7f / f->amount);
+        break;
+      case Blend:
+        f->part[0] = Wave(depth - 1, pace);
+        f->part[1] = Wave(depth - 1, pace);
+        f->part[2] = Wave(depth - 1, pace * randrange(.12f, .3f));
+        f->amount = randrange(1.5f, 6); // from a slow change to a clear border
+        break;
+      case Fold: // mirrored, as in a kaleidoscope
+        symmetric = true;
+        f->index = 1 + randint(6);
+        f->phase = layout.direction[0];
+        f->x = layout.centreX[0];
+        f->y = layout.centreY[0];
+        f->part[0] = Wave(depth - 1, pace);
+        break;
+      default: // the same part several times, turned: a little for interference, or by an even share of the circle
+        symmetric = true;
+        f->index = randint(2) ? 2 : 3 + randint(4);
+        f->amount = f->index == 2 ? randrange(.08f, .3f) : 6.2832f / f->index;
+        f->x = layout.centreX[0];
+        f->y = layout.centreY[0];
+        f->part[0] = Wave(depth - 1, pace);
+      }
+      made.push_back(f);
+      return f;
+    }
+  };
+
+  RandomFunction(Type type, float pace) : type(type), pace(pace) {}
+
+  float Eval(float px, float py) const
+  {
+    switch (type)
+    {
+    case Axis: return amount * (x * px + y * py) + phase;
+    case Rings: return amount * hypotf(px - x, py - y) + phase;
+    case Spokes: return amount * atan2f(py - y, px - x) + phase;
+    case Phases: return phaseCombinations[index](part[0]->Eval(px, py), part[1]->Eval(px, py));
+    case Bend: return part[0]->Eval(px, py) + amount * part[1]->Eval(px, py);
+    case Shape: return waveFunctions[index](part[0]->Eval(px, py));
+    case Waves: return waveCombinations[index](part[0]->Eval(px, py), part[1]->Eval(px, py));
+    case Contours: return sinf(amount * part[0]->Eval(px, py) + phase);
+    case Blend:
+      {
+        float share = .5f + .5f * tanhf(amount * part[2]->Eval(px, py));
+        return (1 - share) * part[0]->Eval(px, py) + share * part[1]->Eval(px, py);
+      }
+    case Fold:
+      {
+        float wedge = 3.1416f / index, angle = atan2f(py - y, px - x) - phase, distance = hypotf(px - x, py - y);
+        angle = phase + fabsf(angle - 2 * wedge * roundf(angle / (2 * wedge)));
+        return part[0]->Eval(x + distance * cosf(angle), y + distance * sinf(angle));
+      }
+    default:
+      {
+        float sum = 0;
+        for (int i = 0; i < index; ++i)
+        {
+          float c = cosf(amount * i), s = sinf(amount * i), dx = px - x, dy = py - y;
+          sum += part[0]->Eval(x + c * dx - s * dy, y + s * dx + c * dy);
+        }
+        return sum / sqrtf((float)index);
       }
     }
   }
 
-  ~RandomFunction()
+  bool Has(Type wanted) const
   {
-    delete lhs;
-    delete rhs;
-  }
-
-  bool operator==(const RandomFunction& other)
-  {
-    if (type != other.type) return false;
-
-    switch (type)
-    {
-    case UNARY:
-      return index == other.index && *lhs == *other.lhs;
-    case BINARY:
-      return index == other.index && *lhs == *other.lhs && *rhs == *other.rhs;
-    case TERMINALVALUE:
-      return value == other.value;
-    case TERMINALINDEX:
-      return index == other.index;
-    }
-    return false;
+    for (const Part& p : part)
+      if (p && p->Has(wanted)) return true;
+    return type == wanted;
   }
 
   friend ostream& operator<<(ostream& os, const RandomFunction& f)
   {
-    switch (f.type)
-    {
-    case UNARY:
-      os << "U" << f.index << "(" << *f.lhs << ")";
-      break;
-    case BINARY:
-      os << "B" << f.index << "(" << *f.lhs << "," << *f.rhs << ")";
-      break;
-    case TERMINALVALUE:
-      os << f.value;
-      break;
-    case TERMINALINDEX:
-      switch (f.index)
-      {
-      case 0: os << "x"; break;
-      case 1: os << "y"; break;
-      case 2: os << "r"; break; // distance from a random centre
-      case 3: os << "d"; break; // diagonal
-      }
-    }
-    return os;
-  }
-
-  // params holds one value for each of the count inputs given to the constructor
-  float Eval(const float* params) const
-  {
-    float result = 0;
-    switch (type)
-    {
-    case UNARY:
-      result = unaryFunctions[index](lhs->Eval(params));
-      break;
-    case BINARY:
-      result = binaryFunctions[index](lhs->Eval(params), rhs->Eval(params));
-      break;
-    case TERMINALVALUE:
-      result = value;
-      break;
-    case TERMINALINDEX:
-      result = params[index];
-      break;
-    }
-    return result;
+    static const char* const names[] = { "axis", "rings", "spokes", "phases", "bend", "shape", "waves", "contours", "blend", "echo", "fold" };
+    os << names[f.type];
+    if (f.type >= Phases) os << f.index << "(";
+    for (int i = 0; i < 3; ++i)
+      if (f.part[i]) os << (i ? "," : "") << *f.part[i];
+    return f.type >= Phases ? os << ")" : os;
   }
 };

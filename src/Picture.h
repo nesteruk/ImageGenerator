@@ -2,216 +2,164 @@
 
 #include "Random.h"
 #include "RandomFunction.hpp"
+#include "SheetPattern.h"
+#include "Equalizer.h"
 #include "Coloring.h"
+#include "Scoring.h"
 
 struct Frame { float xmin, xmax, ymin, ymax; };
+const Frame home = { -6, 6, -6, 6 }; // what every formula is made for
 
-// Maps the values of a function to 0..1 so that every part of 0..1 covers the
-// same area of the image. This is what spreads the colours evenly.
-class Equalizer
-{
-  vector<float> values, ranks;
-public:
-  // returns false if the function cannot be drawn: it is constant, infinite or not a number
-  bool Fit(vector<float> samples)
-  {
-    for (float s : samples)
-      if (!std::isfinite(s)) return false;
-    sort(samples.begin(), samples.end());
+// The kinds of patterns: Waves is the formula of RandomFunction.hpp, the others are in SheetPattern.h.
+enum class Kind { Waves, Mirror, Kaleidoscope, Spirals, Older, Grids };
+const int kindCount = 6;
+const char* const kindNames[kindCount] = { "waves", "mirror", "kaleidoscope", "spirals", "older", "grids" };
 
-    values.clear();
-    ranks.clear();
-    const size_t n = samples.size(), step = std::max<size_t>(1, n / 1024);
-    for (size_t i = 0; i < n; i += step)
-    {
-      // equal values share the middle of the range they take up
-      auto same = equal_range(samples.begin(), samples.end(), samples[i]);
-      if (!values.empty() && values.back() == samples[i]) continue;
-      values.push_back(samples[i]);
-      ranks.push_back(.5f * ((same.first - samples.begin()) + (same.second - samples.begin())) / n);
-    }
-    return values.size() > 1;
-  }
-
-  float operator()(float value) const
-  {
-    if (!(value > values.front())) return ranks.front();
-    if (value >= values.back()) return ranks.back();
-    size_t i = upper_bound(values.begin(), values.end(), value) - values.begin();
-    float t = (value - values[i - 1]) / (values[i] - values[i - 1]);
-    return ranks[i - 1] + (ranks[i] - ranks[i - 1]) * t;
-  }
-};
-
-// Everything a seed stands for: the formulas, the warp and the colours.
+// Everything a seed stands for: the formula, the warp and the colours.
 class Picture
 {
-  static const int inputs = 4;       // x, y, distance from a centre, diagonal
-  static const int sampleSize = 128; // the grid used for scoring and for fitting the colours
-
-  Frame frame;
-  unique_ptr<RandomFunction> shape;
+  // a slow wave in each direction bends the image without shredding it
+  struct Parameters
+  {
+    float warp, warpX[3], warpY[3];
+    float evenness;
+    float accentX, accentY, accentPhase;
+  } p;
+  RandomFunction::Part formula;       // of Kind::Waves
+  unique_ptr<sheets::Pattern> pattern; // of the other kinds
   unique_ptr<ColoringAlgorithm> coloring;
   Equalizer levels;
-  float centreX, centreY;
-  float warp, warpX[3], warpY[3];
-  float accentX, accentY, accentPhase;
-  bool valid;
+  vector<float> homeSample;
+  bool valid = false;
 
-  float Shape(float u, float v) const
+  // calls value(x, y) with the bent coordinates
+  template <typename Function> float Bent(float x, float y, Function value) const
   {
-    float x = frame.xmin + (frame.xmax - frame.xmin) * u;
-    float y = frame.ymin + (frame.ymax - frame.ymin) * v;
-    // one slow wave in each direction bends the image without shredding it
-    float wx = x + warp * sinf(warpX[0] * x + warpX[1] * y + warpX[2]);
-    float wy = y + warp * sinf(warpY[0] * x + warpY[1] * y + warpY[2]);
-    const float params[inputs] = { wx, wy, hypotf(wx - centreX, wy - centreY), (wx + wy) * .7071f };
-    return shape->Eval(params);
+    return value(x + p.warp * sinf(p.warpX[0] * x + p.warpX[1] * y + p.warpX[2]),
+                 y + p.warp * sinf(p.warpY[0] * x + p.warpY[1] * y + p.warpY[2]));
+  }
+
+  float Value(float x, float y) const
+  {
+    return Bent(x, y, [this](float u, float v) { return pattern ? pattern->Value(u, v) : formula->Eval(u, v); });
+  }
+
+  float Tone(float value) const { return pattern ? pattern->Tone(levels, value) : levels(value, p.evenness); }
+
+  template <typename Function> static vector<float> Sample(const Frame& frame, Function value)
+  {
+    vector<float> sample(sampleSize * sampleSize);
+    for (int j = 0; j < sampleSize; ++j)
+      for (int i = 0; i < sampleSize; ++i)
+        sample[j*sampleSize + i] = value(frame.xmin + (frame.xmax - frame.xmin) * (i + .5f) / sampleSize,
+                                         frame.ymin + (frame.ymax - frame.ymin) * (j + .5f) / sampleSize);
+    return sample;
+  }
+
+  vector<float> Sample(const Frame& frame) const { return Sample(frame, [this](float x, float y) { return Value(x, y); }); }
+
+  void MakeWaves(int depth)
+  {
+    RandomFunction::Maker maker;
+    Layout& layout = maker.layout;
+    const float turns[] = { 1.5708f, 1.0472f, .7854f, randrange(.4f, 1.5f) };
+    float turn = turns[randint(4)];
+    layout.direction[0] = randint(3) ? randrange(0, 3.1416f) : 0;
+    layout.direction[1] = layout.direction[0] + turn;
+    layout.direction[2] = layout.direction[0] - turn;
+    for (int i = 0; i < 2; ++i)
+    {
+      float reach = i || randint(2) ? 10.f : 4.f; // rings around a centre outside the image are arcs
+      layout.centreX[i] = reach * randfloat2();
+      layout.centreY[i] = reach * randfloat2();
+    }
+    int most = std::max(1, depth - 2); // simple formulas give the clearest order, so they are more common
+    formula = maker.Wave(std::min(depth, 2) + std::min(randint(most), randint(most)), 2.5f * powf(3.2f, randfloat()));
+
+    p.warp = randint(5) < 2 ? randrange(.3f, 1.f) : 0.f;
+    for (int i = 0; i < 2; ++i)
+    {
+      p.warpX[i] = .5f * randfloat2();
+      p.warpY[i] = .5f * randfloat2();
+    }
+    p.warpX[2] = randrange(0, 6.2832f);
+    p.warpY[2] = randrange(0, 6.2832f);
+    p.evenness = randrange(.3f, 1);
+    p.accentX = .4f * randfloat2();
+    p.accentY = .4f * randfloat2();
+    p.accentPhase = randrange(0, 6.2832f);
+  }
+
+  // returns false if the formula cannot be drawn
+  bool MakePattern(sheets::Kind kind, int depth)
+  {
+    pattern.reset(new sheets::Pattern(kind, depth));
+    p.warp = pattern->warp;
+    copy(pattern->warpX, pattern->warpX + 3, p.warpX);
+    copy(pattern->warpY, pattern->warpY + 3, p.warpY);
+    p.evenness = 1;
+    p.accentX = pattern->accentX;
+    p.accentY = pattern->accentY;
+    p.accentPhase = pattern->accentPhase;
+    return pattern->Fit(Sample(home, [this](float x, float y)
+    {
+      return Bent(x, y, [this](float u, float v) { return pattern->Shape(u, v); });
+    }));
   }
 
 public:
-  Picture(unsigned int seed, int depth, const Frame& frame) : frame(frame)
+  static const int sampleSize = 192; // the grid used for scoring and for fitting the colours
+
+  Picture(unsigned int seed, int depth, const Look& look, Kind kind = Kind::Waves)
   {
     rng().seed(seed);
-    shape.reset(new RandomFunction(inputs, depth));
-    centreX = randrange(frame.xmin, frame.xmax);
-    centreY = randrange(frame.ymin, frame.ymax);
-    warp = randint(2) ? randrange(.3f, 1.f) : 0.f;
-    for (int i = 0; i < 2; ++i)
-    {
-      warpX[i] = .5f * randfloat2();
-      warpY[i] = .5f * randfloat2();
-    }
-    warpX[2] = randrange(0, 6.2832f);
-    warpY[2] = randrange(0, 6.2832f);
-    accentX = 5 * randfloat2();
-    accentY = 5 * randfloat2();
-    accentPhase = randrange(0, 6.2832f);
-    coloring.reset(new PaletteColoring());
-    valid = levels.Fit(Sample());
+    const bool drawable = kind == Kind::Waves || MakePattern((sheets::Kind)((int)kind - 1), depth);
+    if (kind == Kind::Waves) MakeWaves(depth);
+    coloring.reset(new PaletteColoring(look));
+    if (!drawable) return;
+    // always fitted to the same frame, so that another one shows another part of the same picture
+    homeSample = Sample(home);
+    valid = levels.Fit(homeSample);
   }
 
   bool Valid() const { return valid; }
-  const RandomFunction& Formula() const { return *shape; }
 
-  // u and v run from 0 to 1 across the image; the colour is linear light
-  void Color(float u, float v, float& r, float& g, float& b) const
+  string Formula() const
   {
-    float accent = .5f + .5f * sinf(accentX * u + accentY * v + accentPhase);
-    coloring->Value(levels(Shape(u, v)), accent, r, g, b);
+    ostringstream os;
+    if (pattern) pattern->Print(os);
+    else os << *formula;
+    return os.str();
   }
 
-  vector<float> Sample() const
+  // the colour of a point is linear light
+  void Color(float x, float y, float& r, float& g, float& b) const
   {
-    vector<float> result(sampleSize * sampleSize);
-    for (int j = 0; j < sampleSize; ++j)
-      for (int i = 0; i < sampleSize; ++i)
-        result[j*sampleSize + i] = Shape((i + .5f) / sampleSize, (j + .5f) / sampleSize);
+    float accent = .5f + .5f * sinf(p.accentX * x + p.accentY * y + p.accentPhase);
+    coloring->Value(Tone(Value(x, y)), accent, r, g, b);
+  }
+
+  Scores Score(const Frame& frame) const
+  {
+    const bool same = frame.xmin == home.xmin && frame.xmax == home.xmax && frame.ymin == home.ymin && frame.ymax == home.ymax;
+    vector<float> sample = same ? homeSample : Sample(frame);
+    for (float& s : sample) s = Tone(s);
+    Scores result = score(sample, sampleSize);
+
+    // the look includes the average colour and what the formula is made of
+    float sum[3] = {};
+    for (float y = .05f; y < 1; y += .1f)
+      for (float x = .05f; x < 1; x += .1f)
+      {
+        float c[3];
+        Color(frame.xmin + (frame.xmax - frame.xmin) * x, frame.ymin + (frame.ymax - frame.ymin) * y, c[0], c[1], c[2]);
+        for (int i = 0; i < 3; ++i) sum[i] += c[i];
+      }
+    float all = sum[0] + sum[1] + sum[2] + 1e-6f;
+    for (float s : sum) result.look.push_back(s / all);
+    for (auto type : { RandomFunction::Rings, RandomFunction::Spokes, RandomFunction::Contours, RandomFunction::Blend, RandomFunction::Echo, RandomFunction::Fold })
+      result.look.push_back(formula && formula->Has(type) ? .6f : 0);
+    result.look.push_back(pattern ? 1.f : 0);
     return result;
   }
-
-  struct Scores { float elements, specks, repetition, largestBand, total; };
-  Scores Score() const;
 };
-
-namespace scoring
-{
-  // How strongly the image repeats itself: 0 is not at all, 1 is a perfect pattern.
-  // Looks for the shift, other than none, at which the image best matches itself.
-  inline float repetition(const vector<float>& level, int size)
-  {
-    const int n = 64, maxShift = 32, scale = size / n;
-    vector<float> small(n*n, 0.f);
-    double mean = 0, power = 0;
-    for (int j = 0; j < size; ++j)
-      for (int i = 0; i < size; ++i)
-        small[(j / scale)*n + i / scale] += level[j*size + i] / (scale*scale);
-    for (float s : small) mean += s / (n*n);
-    for (float& s : small) { s -= mean; power += s*s / (n*n); }
-    if (power < 1e-6) return 1;
-
-    const int w = 2 * maxShift + 1;
-    vector<float> match(w * (maxShift + 1), -1.f);
-    for (int dy = 0; dy <= maxShift; ++dy)
-      for (int dx = -maxShift; dx <= maxShift; ++dx)
-      {
-        float sum = 0;
-        int x0 = std::max(0, -dx), x1 = std::min(n, n - dx);
-        for (int y = 0; y < n - dy; ++y)
-          for (int x = x0; x < x1; ++x)
-            sum += small[y*n + x] * small[(y + dy)*n + x + dx];
-        match[dy*w + dx + maxShift] = sum / ((x1 - x0) * (n - dy)) / power;
-      }
-
-    float best = 0;
-    for (int dy = 0; dy < maxShift; ++dy)
-      for (int dx = -maxShift + 1; dx < maxShift; ++dx)
-      {
-        if (dx*dx + dy*dy < 16) continue;
-        float here = match[dy*w + dx + maxShift];
-        bool peak = true;
-        for (int v = -1; v <= 1 && peak; ++v)
-          for (int u = -1; u <= 1 && peak; ++u)
-            if (dy + v >= 0 && match[(dy + v)*w + dx + u + maxShift] > here + 1e-4f) peak = false;
-        if (peak) best = std::max(best, here);
-      }
-    return best;
-  }
-}
-
-// Rates how well the picture reads, from the 128x128 sample:
-// - elements: share of the image taken up by separate, compact shapes of a visible size
-// - specks: share taken up by shapes too small to see, i.e. noise
-// - repetition: see above
-// - largestBand: share of the most common colour (a fifth is ideal)
-inline Picture::Scores Picture::Score() const
-{
-  const int n = sampleSize, total = n*n;
-  vector<float> level = Sample();
-  vector<int> band(total), stack;
-  int bandArea[paletteStops] = {};
-  for (int k = 0; k < total; ++k)
-  {
-    level[k] = levels(level[k]);
-    band[k] = std::min(paletteStops - 1, (int)(level[k] * paletteStops));
-    ++bandArea[band[k]];
-  }
-
-  float elements = 0, specks = 0;
-  vector<bool> seen(total, false);
-  for (int start = 0; start < total; ++start)
-  {
-    if (seen[start]) continue;
-    int area = 0, edges = 0;
-    seen[start] = true;
-    stack.assign(1, start);
-    while (!stack.empty())
-    {
-      int k = stack.back();
-      stack.pop_back();
-      ++area;
-      int x = k % n, y = k / n;
-      const int next[] = { x > 0 ? k - 1 : -1, x < n - 1 ? k + 1 : -1, y > 0 ? k - n : -1, y < n - 1 ? k + n : -1 };
-      for (int m : next)
-      {
-        if (m < 0) continue;
-        if (band[m] != band[start]) ++edges;
-        else if (!seen[m]) { seen[m] = true; stack.push_back(m); }
-      }
-    }
-    float share = (float)area / total;
-    float compact = edges ? std::min(1.f, 25.f * area / ((float)edges*edges)) : 0.f; // a square has 16 areas per squared edge
-    if (area < 12) specks += share;
-    else if (share > .002f && share < .08f) elements += share * sqrtf(compact);
-  }
-
-  Scores s;
-  s.elements = elements;
-  s.specks = specks;
-  s.repetition = scoring::repetition(level, n);
-  s.largestBand = (float)*max_element(bandArea, bandArea + paletteStops) / total;
-  s.total = s.elements - 3 * s.specks
-    - 1.5f * std::max(0.f, s.repetition - .6f)
-    - 2 * std::max(0.f, s.largestBand - .3f);
-  return s;
-}

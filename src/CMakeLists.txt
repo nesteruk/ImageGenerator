@@ -29,3 +29,25 @@ target_link_libraries(ImageGenerator PRIVATE Boost::headers Boost::program_optio
 if(OpenMP_CXX_FOUND)
   target_link_libraries(ImageGenerator PRIVATE OpenMP::OpenMP_CXX)
 endif()
+
+# The desktop app; without Qt only the command line is built
+if(APPLE AND EXISTS /opt/homebrew/opt/qtbase)
+  list(APPEND CMAKE_PREFIX_PATH /opt/homebrew/opt/qtbase)
+endif()
+find_package(Qt6 QUIET COMPONENTS Widgets)
+if(Qt6_FOUND)
+  add_executable(ImageGeneratorApp MACOSX_BUNDLE WIN32
+    app/main.cpp app/MainWindow.cpp app/SheetPage.cpp app/ImagePage.cpp app/ImageView.cpp app/Workers.cpp)
+  set_target_properties(ImageGeneratorApp PROPERTIES
+    AUTOMOC ON
+    CXX_STANDARD 20
+    OUTPUT_NAME "Image Generator"
+    MACOSX_BUNDLE_BUNDLE_NAME "Image Generator"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "local.imagegenerator.app")
+  target_link_libraries(ImageGeneratorApp PRIVATE Qt6::Widgets)
+  if(OpenMP_CXX_FOUND)
+    target_link_libraries(ImageGeneratorApp PRIVATE OpenMP::OpenMP_CXX)
+  endif()
+else()
+  message(STATUS "Qt 6 not found, so the desktop app is not built")
+endif()

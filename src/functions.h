@@ -1,39 +1,42 @@
 #pragma once
 
-typedef function<float(float)> unaryFunction;
-typedef function<float(float,float)> binaryFunction;
+// A formula is made of two kinds of values:
+// - a phase grows steadily across the image, like a coordinate, and never faster than its pace allows
+// - a wave stays between about -1 and 1
+// Keep it so. Plain products and powers of coordinates get steeper with distance from the
+// origin, which leaves the middle of the image empty and fills its edges with fine lines.
+typedef float (*unaryFunction)(float);
+typedef float (*binaryFunction)(float, float);
 
-inline vector<unaryFunction> initUnaryFunctions()
+// phase -> wave; all repeat every 2 pi, so that the angle around a centre has no seam
+const unaryFunction waveFunctions[] =
 {
-  vector<unaryFunction> result { sinf, cosf /*, expf, sinhf, coshf, */ , tanhf };
-  result.push_back([](float x) { return -x; });
-  result.push_back([](float x) { return x*x; });
-  result.push_back([](float x) { return x*x*x; });
-  result.push_back([](float x) { return fabsf(x); });
-  result.push_back([](float x) { return sqrtf(fabsf(x)); });
-  result.push_back([](float x) { return 3 * sinf(x / 2); });
-  result.push_back([](float x) { return 4 * fabsf(x / 4 - floorf(x / 4 + .5f)) - 1; }); // triangle wave
-  return result;
-}
+  [](float p) { return sinf(p); },
+  [](float p) { return sinf(p); },
+  [](float p) { return tanhf(2.5f * sinf(p)) / .987f; },                  // stripes with soft edges
+  [](float p) { return .6366f * asinf(.995f * sinf(p)); },                // triangle wave
+  [](float p) { return 2 * sqrtf(fabsf(sinf(p / 2)) + .01f) - 1; },       // thin dark lines
+  [](float p) { return .7f * sinf(p) + .42f * sinf(2 * p + 1); },         // a wide and a narrow stripe
+};
 
-inline vector<function<float(float,float)>> initBinaryFunctions()
+// two waves -> wave
+const binaryFunction waveCombinations[] =
 {
-  vector<binaryFunction> result;
-  result.push_back([](float a, float b) { return a + b; });
-  result.push_back([](float a, float b) { return a - b; });
-  result.push_back([](float a, float b) { return a * b; });
-    
-  //result.push_back([](float a, float b) { return a / b; });
-  result.push_back([](float a, float b) { return sin(a*b); });
-  //result.push_back([](float a, float b) { return cos(a*b); });
-  //result.push_back([](float a, float b) { return powf(a,b); });
-  result.push_back([](float a, float b) { return std::max(a,b); });
-  result.push_back([](float a, float b) { return std::min(a,b); });
-  result.push_back([](float a, float b) { return 2 * sinf(a + b); });
-  result.push_back([](float a, float b) { return 2 * sinf(a) * cosf(b); });
-  result.push_back([](float a, float b) { return hypotf(a, b); });
-  return result;
-}
+  [](float a, float b) { return .7071f * (a + b); },                      // interference
+  [](float a, float b) { return .7071f * (a + b); },
+  [](float a, float b) { return a * b; },                                 // cells
+  [](float a, float b) { return a * b; },
+  [](float a, float b) { return std::max(a, b); },                        // one in front of the other
+  [](float a, float b) { return a * (.55f + .45f * b); },                 // one fades the other in and out
+  [](float a, float b) { return fabsf(a - b) - .7f; },                    // creases where they meet
+};
 
-const vector<unaryFunction> unaryFunctions = initUnaryFunctions();
-const vector<binaryFunction> binaryFunctions = initBinaryFunctions();
+// two phases -> phase
+const binaryFunction phaseCombinations[] =
+{
+  [](float a, float b) { return a + b; },                                 // spirals, forks, arcs
+  [](float a, float b) { return a + b; },
+  [](float a, float b) { return hypotf(a, b); },                          // rings and ovals
+  [](float a, float b) { return std::max(fabsf(a), fabsf(b)); },          // nested boxes
+  [](float a, float b) { return fabsf(a) + b; },                          // zigzags
+};
