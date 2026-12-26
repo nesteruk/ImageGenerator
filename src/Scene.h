@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Fields.h"
+#include "Vocabulary.h"
 #include "Equalizer.h"
 #include "ColoringAlgorithm.h"
 
@@ -24,6 +24,7 @@ private:
   Kind content;                // of the field
   float zoom = 1;              // how much finer the field is than it was made; only exploration changes it
   Equalizer levels;
+  smooth::Levels curve;        // instead, for a smooth field
   Drawing drawing;
   float density, evenness;
   float spread = 1;            // of the values of the field
@@ -33,19 +34,28 @@ private:
   bool reversed;
 
   // the finest detail turns to a plain tone before it turns to noise
-  float Calm(float value, float pace) const { return .5f + (value - .5f) * (1 - smoothstep(34, 70, density * pace)); }
-
-  float Raw(float x, float y) const
+  float Calm(float value, float pace, float pixel) const
   {
-    return At(space(x, y));
+    value = .5f + (value - .5f) * (1 - smoothstep(34, 70, density * pace));
+    // seen from far away, before its waves are as fine as the pixels
+    return pixel > 0 ? .5f + (value - .5f) * (1 - smoothstep(.25f, .6f, density / 12 * pace * pixel)) : value;
   }
-  float At(const Point& p) const { return field->Value(p.x * zoom, p.y * zoom); }
 
-  float Plain(float x, float y, float* pace = nullptr) const
+  float Raw(float x, float y, float pixel) const
+  {
+    return At(space(x, y), pixel);
+  }
+  float At(const Point& p, float pixel) const
+  {
+    return pixel > 0 ? field->Sharp(p.x * zoom, p.y * zoom, pixel * p.pace * zoom) : field->Value(p.x * zoom, p.y * zoom);
+  }
+
+  float Plain(float x, float y, float pixel, float* pace = nullptr) const
   {
     const Point p = space(x, y);
     if (pace) *pace = p.pace;
-    return Calm(levels(At(p), evenness), p.pace);
+    const float value = At(p, pixel);
+    return Calm(field->IsSmooth() ? curve(value) : levels(value, evenness), p.pace, pixel);
   }
 
   // steps with clear edges; each is a little lighter towards the next one
@@ -89,7 +99,7 @@ public:
     for (int j = 0; j < n; ++j)
       for (int i = 0; i < n; ++i)
       {
-        sample.push_back(Raw(home.xmin + 12 * (i + .5f) / n, home.ymin + 12 * (j + .5f) / n));
+        sample.push_back(Raw(home.xmin + 12 * (i + .5f) / n, home.ymin + 12 * (j + .5f) / n, 0));
       }
     double sum = 0, square = 0;
     for (float v : sample)
@@ -99,21 +109,22 @@ public:
     }
     sum /= sample.size();
     spread = (float)sqrt(std::max(1e-12, square / sample.size() - sum * sum));
-    valid = levels.Fit(std::move(sample));
+    valid = field->IsSmooth() ? curve.Fit(std::move(sample), evenness) : levels.Fit(std::move(sample));
   }
 
-  float Level(float x, float y) const
+  // pixel: the size of the pixels of the image; 0: as fine as it gets, as up to generation 2
+  float Level(float x, float y, float pixel) const
   {
     float pace;
-    const float level = Plain(x, y, &pace);
+    const float level = Plain(x, y, pixel, &pace);
     float value = level;
     switch (drawing)
     {
-    case Steps: value = Calm(Stepped(level), pace); break;
+    case Steps: value = Calm(Stepped(level), pace, pixel); break;
     case Lines: // of the same width everywhere, on a ground that changes a little
       {
         const float h = .012f;
-        const float slope = hypotf(Plain(x + h, y) - level, Plain(x, y + h) - level) / h + 1e-4f;
+        const float slope = hypotf(Plain(x + h, y, pixel) - level, Plain(x, y + h, pixel) - level) / h + 1e-4f;
         const float t = level * count, away = fabsf(t - floorf(t) - .5f) / (count * slope);
         value = .12f + .25f * level + .7f * (1 - smoothstep(width * .7f, width * 1.4f, away)) * (1 - smoothstep(34, 60, density * pace));
         break;
@@ -132,17 +143,17 @@ public:
     case Relief: // lit from one side
       {
         // the slope of the field itself, because that of the levels is not smooth
-        const float h = .02f, s = contrast * (1 - smoothstep(34, 70, density * pace)) / (h * density * spread), here = Raw(x, y);
-        const float a = s * (Raw(x + h, y) - here), b = s * (Raw(x, y + h) - here);
+        const float h = .02f, s = contrast * (1 - smoothstep(34, 70, density * pace)) / (h * density * spread), here = Raw(x, y, pixel);
+        const float a = s * (Raw(x + h, y, pixel) - here), b = s * (Raw(x, y + h, pixel) - here);
         value = .5f + .42f * (.6f * a + .8f * b) / sqrtf(1 + a*a + b*b) + .4f * (level - .5f);
         break;
       }
     case Paper: // sheets that lie on each other and throw a shadow
       {
         const float reach = std::min(.3f, 1.4f / density);
-        const float mine = floorf(level * count), other = floorf(Plain(x - .6f * reach, y - .8f * reach) * count);
-        const float near = floorf(Plain(x - .3f * reach, y - .4f * reach) * count);
-        value = Calm((mine + .5f) / count, pace) * (1 - .22f * (other > mine) - .22f * (near > mine));
+        const float mine = floorf(level * count), other = floorf(Plain(x - .6f * reach, y - .8f * reach, pixel) * count);
+        const float near = floorf(Plain(x - .3f * reach, y - .4f * reach, pixel) * count);
+        value = Calm((mine + .5f) / count, pace, pixel) * (1 - .22f * (other > mine) - .22f * (near > mine));
         break;
       }
     default: break;
@@ -192,6 +203,7 @@ public:
   Kind Content() const { return content; }
   Drawing How() const { return drawing; }
   float Density() const { return density; }
+  void Describe(vector<float>& look) const { field->Describe(look); }
   const Space& Where() const { return space; }
 
   void Print(ostream& os) const
@@ -221,6 +233,7 @@ private:
 
   Kind kind;
   int depth;
+  int generation;            // from the third on, older formulas are those of Vocabulary.h
   Arrangement arrangement;
   vector<Layer> layers;
   vector<Side> sides;
@@ -234,7 +247,7 @@ private:
 
   const Side& SideOf(int part) const { return sides[part < (int)sides.size() ? std::max(0, part) : hashed(part, 0, seed) % sides.size()]; }
 
-  float LevelOf(int part, float x, float y) const
+  float LevelOf(int part, float x, float y, float pixel) const
   {
     const Side& s = SideOf(part);
     float turned = s.turn, shiftX = s.x, shiftY = s.y;
@@ -246,7 +259,7 @@ private:
       shiftY += 5 * (share(h * 0x9E3779B1u >> 5) - .5f);
     }
     const float c = s.zoom * cosf(turned), n = s.zoom * sinf(turned);
-    const float level = layers[s.layer].Level(c * x - n * y + shiftX, n * x + c * y + shiftY);
+    const float level = layers[s.layer].Level(c * x - n * y + shiftX, n * x + c * y + shiftY, pixel * s.zoom);
     return s.low + (s.high - s.low) * level;
   }
 
@@ -378,7 +391,7 @@ private:
     {
       const float ratio = randrange(1.7f, 3.5f);
       const float other = density > 9 || (density > 6 && randint(2)) ? density / ratio : density * ratio;
-      layers.push_back(MakeLayer(randint(4) ? AnyKind() : kind, other, depth));
+      layers.push_back(MakeLayer(randint(4) ? AnyKind() : kind, other, depth, generation));
     }
 
     // how the parts differ
@@ -454,11 +467,11 @@ private:
   }
 
 public:
-  Scene(Kind kind, int depth) : kind(kind), depth(depth)
+  Scene(Kind kind, int depth, int generation) : kind(kind), depth(depth), generation(generation)
   {
     PickArrangement();
     const float density = 3.5f * powf(6.5f, randfloat());
-    layers.push_back(MakeLayer(kind, density, depth));
+    layers.push_back(MakeLayer(kind, density, depth, generation));
     Arrange(density);
     Fit();
   }
@@ -471,12 +484,14 @@ public:
       : roll < 50 ? Kind::Grids : roll < 63 ? Kind::Cells : roll < 75 ? Kind::Tiles : roll < 85 ? Kind::Shapes : roll < 97 ? Kind::Flow : Kind::Weave;
   }
 
-  static unique_ptr<Field> MakeField(Kind kind, float density, int depth)
+  static unique_ptr<Field> MakeField(Kind kind, float density, int depth, int generation)
   {
     switch (kind)
     {
     case Kind::Waves: return unique_ptr<Field>(new fields::Formula(density, depth));
-    case Kind::Older: return unique_ptr<Field>(new fields::Sheet(sheets::Older, density, std::min(depth, 4 + randint(3))));
+    case Kind::Older:
+      if (generation > 2) return unique_ptr<Field>(new fields::Spoken(density, depth, generation));
+      return unique_ptr<Field>(new fields::Sheet(sheets::Older, density, std::min(depth, 4 + randint(3))));
     case Kind::Grids: // cells that change slowly along the image, or plain rows of something
       {
         const int roll = randint(100);
@@ -511,14 +526,14 @@ public:
     return space;
   }
 
-  static Layer MakeLayer(Kind kind, float density, int depth)
+  static Layer MakeLayer(Kind kind, float density, int depth, int generation)
   {
     Space space = MakeSpace(kind);
     const Kind content = IsSpace(kind) ? AnyKind() : kind; // anything can be drawn in the kinds that are spaces
     // where a space gets finer towards a point or a line, a fine pattern would leave a blank there
     if (space.Has(Space::Floor)) density = std::min(density, randrange(4, 7));
     if (space.Has(Space::Poles)) density = std::min(density, randrange(5, 12));
-    unique_ptr<Field> field = MakeField(content, density, depth);
+    unique_ptr<Field> field = MakeField(content, density, depth, generation);
     return Layer(std::move(space), std::move(field), content, density, density < 9);
   }
 
@@ -534,29 +549,29 @@ public:
     return true;
   }
 
-  void Color(const ColoringAlgorithm& coloring, float accent, float x, float y, float& r, float& g, float& b) const
+  void Color(const ColoringAlgorithm& coloring, float accent, float x, float y, float pixel, float& r, float& g, float& b) const
   {
     if (arrangement == Overlay)
     {
       // the upper layer is cut out along its own pattern
-      const float upper = layers[1].Level(x, y), cover = smoothstep(threshold - .04f, threshold + .04f, upper);
-      const float below = LevelOf(0, x, y);
+      const float upper = layers[1].Level(x, y, pixel), cover = smoothstep(threshold - .04f, threshold + .04f, upper);
+      const float below = LevelOf(0, x, y, pixel);
       const Side& s = sides[1];
       const float above = s.low + (s.high - s.low) * std::max(0.f, (upper - threshold) / (1 - threshold));
       float shadow = 1;
-      if (border == Shadowed && cover < 1) shadow = 1 - .5f * smoothstep(threshold - .1f, threshold + .1f, layers[1].Level(x - .12f, y - .16f));
+      if (border == Shadowed && cover < 1) shadow = 1 - .5f * smoothstep(threshold - .1f, threshold + .1f, layers[1].Level(x - .12f, y - .16f, pixel));
       Mix(coloring, accent, below, above, cover, shadow, r, g, b);
       return;
     }
     const Place place = Find(x, y);
-    float level = LevelOf(place.part, x, y);
+    float level = LevelOf(place.part, x, y, pixel);
     if (place.edge > softness * 1.5f && border != Shadowed)
     {
       coloring.Value(level, accent, r, g, b);
       return;
     }
     if (border == Soft || border == Clear)
-      Mix(coloring, accent, level, LevelOf(place.next, x, y), .5f * (1 - smoothstep(0, softness, place.edge)), 1, r, g, b);
+      Mix(coloring, accent, level, LevelOf(place.next, x, y, pixel), .5f * (1 - smoothstep(0, softness, place.edge)), 1, r, g, b);
     else if (border == Outlined)
       Mix(coloring, accent, level, tone, 1 - smoothstep(softness * .8f, softness * 1.2f, place.edge), 1, r, g, b);
     else
@@ -627,7 +642,7 @@ public:
       case 2: layer.Refine(randint(2) ? randrange(1.2f, 1.3f + amount) : 1 / randrange(1.2f, 1.3f + amount)); break;
       case 3: layer.Replace(MakeSpace(&layer == &layers[0] ? kind : layer.Content())); break;
       case 4:
-        if (!layer.Regrow(depth)) layer.Replace(MakeField(layer.Content(), layer.Density(), depth), layer.Content());
+        if (!layer.Regrow(depth)) layer.Replace(MakeField(layer.Content(), layer.Density(), depth, generation), layer.Content());
         break;
       case 5:
         {
@@ -639,7 +654,7 @@ public:
       default:
         {
           const Kind other = AnyKind();
-          layer.Replace(MakeField(other, layer.Density(), depth), other);
+          layer.Replace(MakeField(other, layer.Density(), depth, generation), other);
         }
       }
     }
@@ -652,6 +667,12 @@ public:
     for (int i = 0; i < Layer::Drawings; ++i) look.push_back(layers[0].How() == i ? .45f : 0);
     look.push_back(.35f * logf(layers[0].Density()));
     for (Space::Type type : { Space::Tiles, Space::Wedges, Space::Poles, Space::Floor, Space::Growth }) look.push_back(layers[0].Where().Has(type) ? .4f : 0);
+    if (generation < 3) return;
+    // which functions its older formula is made of: with none in common, two of them differ about as much as two arrangements
+    const smooth::PoolSize pool = smooth::poolOf(generation);
+    vector<float> functions(pool.count[0] + pool.count[1] + pool.count[2]);
+    layers[0].Describe(functions);
+    for (float f : functions) look.push_back(1.2f * f);
   }
 
   void Print(ostream& os) const

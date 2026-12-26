@@ -11,6 +11,10 @@ struct Field
 {
   virtual ~Field() {}
   virtual float Value(float x, float y) const = 0;
+  // the same for an image whose pixels are step wide; a field that can leaves out what is finer
+  virtual float Sharp(float x, float y, float /*step*/) const { return Value(x, y); }
+  virtual bool IsSmooth() const { return false; } // whether to spread its values with smooth::Levels
+  virtual void Describe(vector<float>& /*look*/) const {} // which functions it uses, to compare it with others
   virtual void Vary(float amount) = 0; // see RandomFunction::Vary
   virtual bool Regrow(int /*depth*/) { return false; } // for exploration: another part in the place of one; false if there are none
   virtual void Print(ostream& os) const = 0;

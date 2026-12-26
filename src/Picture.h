@@ -9,8 +9,9 @@
 #include "Scoring.h"
 
 // Which version of the generator a seed belongs to. The first draws one pattern all over the image and
-// is kept so that its seeds still give the same pictures; the second makes scenes, see Scene.h.
-const int newestGeneration = 2;
+// is kept so that its seeds still give the same pictures; the second makes scenes, see Scene.h; the third
+// is the same with other older formulas, see Vocabulary.h, and calms what is finer than a pixel.
+const int newestGeneration = 3;
 
 // What a variation changes. Slight is how variations were at first: small changes of the numbers and
 // the hues together. It is kept for the pictures that were saved with it.
@@ -46,6 +47,7 @@ class Picture
   Equalizer levels;
   vector<float> homeSample;
   bool valid = false;
+  int generation;
 
   // calls value(x, y) with the bent coordinates
   template <typename Function> float Bent(float x, float y, Function value) const
@@ -142,9 +144,9 @@ class Picture
     coloring->Explore(amount);
   }
 
-  void MakeScene(Kind kind, int depth)
+  void MakeScene(Kind kind, int depth, int generation)
   {
-    scene.reset(new Scene(kind, depth));
+    scene.reset(new Scene(kind, depth, generation));
     p = {}; // a scene has its own ways to bend
     p.accentX = .4f * randfloat2();
     p.accentY = .4f * randfloat2();
@@ -223,12 +225,12 @@ class Picture
 public:
   static const int sampleSize = 192; // the grid used for scoring and for fitting the colours
 
-  Picture(unsigned int seed, int depth, const Look& look, Kind kind = Kind::Waves, const vector<Variation>& variations = {}, int generation = newestGeneration)
+  Picture(unsigned int seed, int depth, const Look& look, Kind kind = Kind::Waves, const vector<Variation>& variations = {}, int generation = newestGeneration) : generation(generation)
   {
     rng().seed(seed);
     if (generation > 1)
     {
-      MakeScene(kind, depth);
+      MakeScene(kind, depth, generation);
       coloring.reset(new PaletteColoring(look, true));
       for (const Variation& v : variations) v.change == Change::Slight ? Vary(v) : Explore(v, depth);
       if (!variations.empty()) scene->Fit();
@@ -256,11 +258,12 @@ public:
     return os.str();
   }
 
-  // the colour of a point is linear light
-  void Color(float x, float y, float& r, float& g, float& b) const
+  // The colour of a point is linear light. pixel: the size of the pixels, so that what is finer can be
+  // left out; without it, and in the first two generations, everything is drawn.
+  void Color(float x, float y, float& r, float& g, float& b, float pixel = 0) const
   {
     float accent = .5f + .5f * sinf(p.accentX * x + p.accentY * y + p.accentPhase);
-    if (scene) scene->Color(*coloring, accent, x, y, r, g, b);
+    if (scene) scene->Color(*coloring, accent, x, y, generation > 2 ? pixel : 0, r, g, b);
     else coloring->Value(Tone(Value(x, y)), accent, r, g, b);
   }
 

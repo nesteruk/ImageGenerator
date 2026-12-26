@@ -2,7 +2,6 @@
 
 namespace
 {
-  const int candidates = 32;  // to choose each picture from
   const int variationCandidates = 16; // enough to leave out the failures; more would only drift away
   const int tilePixels = 480;
 
@@ -91,7 +90,7 @@ void TileMaker::makeNew()
   for (int made = 0; made < order_.count && !stopped_;)
   {
     Recipe recipe = { 0, 6, order_.look, order_.kind < 0 ? mixedKind(rd) : (Kind)order_.kind };
-    recipe.seed = chooseSeed(rd, candidates, recipe, home, seen_, [this] { return stopped_.load(); });
+    recipe.seed = chooseSeed(rd, usualCandidates(recipe.kind, recipe.generation), recipe, home, seen_, [this] { return stopped_.load(); });
     if (stopped_) return;
     if (deliver({ recipe, home })) ++made;
   }

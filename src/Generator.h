@@ -48,6 +48,9 @@ vector<uint8_t> render(const Picture& picture, const Frame& frame, int width, in
   vector<uint8_t> image((size_t)width * height * 3);
   const float stepX = (frame.xmax - frame.xmin) / (width * smoothing), stepY = (frame.ymax - frame.ymin) / (height * smoothing);
 
+  // with only one sample, waves have to be coarser to be drawn cleanly
+  const float pixel = std::max(stepX, stepY) * std::max(smoothing, 2);
+
   #pragma omp parallel for schedule(dynamic)
   for (int j = 0; j < height; ++j)
   {
@@ -60,7 +63,7 @@ vector<uint8_t> render(const Picture& picture, const Frame& frame, int width, in
         for (int u = 0; u < smoothing; ++u)
         {
           float r, g, b;
-          picture.Color(frame.xmin + (i * smoothing + u + .5f) * stepX, frame.ymin + (j * smoothing + v + .5f) * stepY, r, g, b);
+          picture.Color(frame.xmin + (i * smoothing + u + .5f) * stepX, frame.ymin + (j * smoothing + v + .5f) * stepY, r, g, b, pixel);
           sum[0] += r;
           sum[1] += g;
           sum[2] += b;
@@ -78,6 +81,9 @@ inline vector<uint8_t> render(const Picture& picture, const Frame& frame, int wi
 {
   return render(picture, frame, width, height, smoothing, never);
 }
+
+// How many pictures to choose one from. The older formulas of generation 3 are seldom bad, and take longer.
+inline int usualCandidates(Kind kind, int generation) { return generation < 2 ? 128 : generation > 2 && kind == Kind::Older ? 20 : 32; }
 
 inline Kind mixedKind(random_device& rd, int generation = newestGeneration)
 {

@@ -22,13 +22,13 @@ int main(int ac, char* av[])
   desc.add_options()
     ("help", "show some help")
     ("n", po::value<int>(&imagesToGenerate)->default_value(1), "number of images to generate")
-    ("c", po::value<int>(&candidates)->default_value(0), "candidates to choose each image from (1 = no choosing); by default 32, or 128 for generation 1")
+    ("c", po::value<int>(&candidates)->default_value(0), "candidates to choose each image from (1 = no choosing); by default 32, 20 for older formulas, or 128 for generation 1")
     ("d", po::value<int>(&depth)->default_value(6), "most levels in a formula; simple ones are more common")
     ("z", po::value<int>(&size)->default_value(512), "size of the image; if the frame is not square, of its longer side")
     ("a", po::value<int>(&smoothing)->default_value(3), "smoothing: samples per pixel in each direction (1 = off, fastest)")
     ("f", po::value<vector<float>>()->multitoken(), "frame (xmin xmax ymin ymax) in which to generate")
     ("kind", po::value<string>(&kindName)->default_value(""), "waves, mirror, kaleidoscope, spirals, older, grids, cells, tiles, shapes, flow, weave or mixed (the default); with --s, the kind the seed was made for (by default waves)")
-    ("gen", po::value<int>(&generation), "generation of the generator, 1 (one pattern all over) or 2; by default 2, but with --s it is 1, as for all seeds noted without it")
+    ("gen", po::value<int>(&generation), "generation of the generator: 1 (one pattern all over), 2 (scenes) or 3 (other older formulas); by default 3, but with --s it is the first that had the kind, 1 or 2, as for all seeds noted without it")
     ("style", po::value<string>(&style)->default_value("smooth"), "smooth (continuous fades) or flat (bands of colour)")
     ("colors", po::value<string>(&colors), "1, 2 or 3 hues, or many (palettes of five colours); by default it varies with the seed, mostly 1")
     ("vivid", po::value<float>(&vividness), "colour strength, 0 (muted) to 1 (vivid); by default it varies with the seed")
@@ -94,10 +94,9 @@ int main(int ac, char* av[])
   if (!vm.count("gen")) generation = !vm.count("s") ? newestGeneration : newKind ? 2 : 1;
   if (generation < 1 || generation > newestGeneration || (generation == 1 && newKind))
   {
-    cout << "--gen must be 1 or 2; 1 has only the kinds from waves to grids" << endl;
+    cout << "--gen must be 1, 2 or 3; 1 has only the kinds from waves to grids" << endl;
     return 1;
   }
-  if (!candidates) candidates = generation > 1 ? 32 : 128;
   const Look look = { style == "smooth", vividness, colors.empty() ? -1 : colors == "many" ? 0 : colors[0] - '0' };
 
 #ifdef _OPENMP
@@ -157,7 +156,7 @@ int main(int ac, char* av[])
   while (imagesToGenerate > 0)
   {
     Recipe recipe = { 0, depth, look, kindIndex < kindCount ? (Kind)kindIndex : mixedKind(rd, generation), variations, generation };
-    recipe.seed = fixedSeed ? vm["s"].as<unsigned int>() : chooseSeed(rd, candidates, recipe, frame, chosen);
+    recipe.seed = fixedSeed ? vm["s"].as<unsigned int>() : chooseSeed(rd, candidates ? candidates : usualCandidates(recipe.kind, generation), recipe, frame, chosen);
     const unsigned int seed = recipe.seed;
     const Picture picture = recipe.Draw();
     if (!picture.Valid())
