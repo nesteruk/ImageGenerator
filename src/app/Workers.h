@@ -37,6 +37,7 @@ public:
     // for exploration: count variations of this view, after the view itself
     std::shared_ptr<const View> original = nullptr;
     float amount = 0;
+    Change change = Change::Both;
   };
 
   explicit TileMaker(QObject* parent = nullptr) : QThread(parent) {}
@@ -59,6 +60,7 @@ private:
   bool deliver(const View& view); // false if the picture cannot be drawn, or the order was dropped
 
   Order order_ = {};
+  vector<vector<float>> seen_; // what the last pictures look like, also those of earlier orders
   int run_ = 0;
   std::atomic<bool> stopped_{ false };
 };

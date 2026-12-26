@@ -14,6 +14,7 @@ int main(int ac, char* av[])
   int depth;
   int smoothing;
   int threads;
+  int generation;
   string style, colors, kindName;
   float vividness = -1; // each seed has its own
 
@@ -21,17 +22,18 @@ int main(int ac, char* av[])
   desc.add_options()
     ("help", "show some help")
     ("n", po::value<int>(&imagesToGenerate)->default_value(1), "number of images to generate")
-    ("c", po::value<int>(&candidates)->default_value(128), "candidates to choose each image from (1 = no choosing)")
+    ("c", po::value<int>(&candidates)->default_value(0), "candidates to choose each image from (1 = no choosing); by default 32, or 128 for generation 1")
     ("d", po::value<int>(&depth)->default_value(6), "most levels in a formula; simple ones are more common")
     ("z", po::value<int>(&size)->default_value(512), "size of the image; if the frame is not square, of its longer side")
     ("a", po::value<int>(&smoothing)->default_value(3), "smoothing: samples per pixel in each direction (1 = off, fastest)")
     ("f", po::value<vector<float>>()->multitoken(), "frame (xmin xmax ymin ymax) in which to generate")
-    ("kind", po::value<string>(&kindName)->default_value("waves"), "waves, mirror, kaleidoscope, spirals, older, grids or mixed; with --s, the kind the seed was made for")
+    ("kind", po::value<string>(&kindName)->default_value(""), "waves, mirror, kaleidoscope, spirals, older, grids, cells, tiles, shapes, flow, weave or mixed (the default); with --s, the kind the seed was made for (by default waves)")
+    ("gen", po::value<int>(&generation), "generation of the generator, 1 (one pattern all over) or 2; by default 2, but with --s it is 1, as for all seeds noted without it")
     ("style", po::value<string>(&style)->default_value("smooth"), "smooth (continuous fades) or flat (bands of colour)")
     ("colors", po::value<string>(&colors), "1, 2 or 3 hues, or many (palettes of five colours); by default it varies with the seed, mostly 1")
     ("vivid", po::value<float>(&vividness), "colour strength, 0 (muted) to 1 (vivid); by default it varies with the seed")
     ("s", po::value<unsigned int>(), "rng seed; draws exactly that image")
-    ("vary", po::value<vector<string>>()->multitoken(), "with --s: seed and amount (0 to 1) of a variation; several pairs are applied in order")
+    ("vary", po::value<vector<string>>()->multitoken(), "with --s: seed and amount (0 to 1) of a variation; several pairs are applied in order. shapes:, colors: or both: before the amount says what changes, as in: 7 colors:0.25")
     ("t", po::value<int>(&threads), "number of threads (default: all cores)");
 
   po::variables_map vm;
@@ -53,9 +55,14 @@ int main(int ac, char* av[])
     return 1;
   }
 
-  if (size < 1 || candidates < 1 || smoothing < 1 || depth < 1)
+  if (size < 1 || candidates < 0 || smoothing < 1 || depth < 1)
   {
     cout << "--z, --c, --a and --d must be at least 1" << endl;
+    return 1;
+  }
+  if (vm.count("c") && !vm["c"].defaulted() && candidates < 1)
+  {
+    cout << "--c must be at least 1" << endl;
     return 1;
   }
 
@@ -75,12 +82,22 @@ int main(int ac, char* av[])
     cout << "--colors must be 1, 2, 3 or many" << endl;
     return 1;
   }
+  if (kindName.empty()) kindName = vm.count("s") ? "waves" : "mixed";
   const int kindIndex = find(kindNames, kindNames + kindCount, kindName) - kindNames;
   if (kindIndex == kindCount && (kindName != "mixed" || vm.count("s")))
   {
-    cout << "--kind must be waves, mirror, kaleidoscope, spirals, older or grids, or mixed without --s" << endl;
+    cout << "--kind must be waves, mirror, kaleidoscope, spirals, older, grids, cells, tiles, shapes, flow or weave, or mixed without --s" << endl;
     return 1;
   }
+  // A seed that was noted without a generation is of the first one that had its kind, now and in future.
+  const bool newKind = kindIndex >= firstKindCount && kindIndex < kindCount;
+  if (!vm.count("gen")) generation = !vm.count("s") ? newestGeneration : newKind ? 2 : 1;
+  if (generation < 1 || generation > newestGeneration || (generation == 1 && newKind))
+  {
+    cout << "--gen must be 1 or 2; 1 has only the kinds from waves to grids" << endl;
+    return 1;
+  }
+  if (!candidates) candidates = generation > 1 ? 32 : 128;
   const Look look = { style == "smooth", vividness, colors.empty() ? -1 : colors == "many" ? 0 : colors[0] - '0' };
 
 #ifdef _OPENMP
@@ -111,12 +128,23 @@ int main(int ac, char* av[])
     try
     {
       for (size_t k = 0; valid && k < vals.size(); k += 2)
-        variations.push_back({ boost::lexical_cast<unsigned int>(vals[k]), boost::lexical_cast<float>(vals[k + 1]) });
+      {
+        string amount = vals[k + 1], change = changeNames[0];
+        const size_t colon = amount.find(':');
+        if (colon != string::npos)
+        {
+          change = amount.substr(0, colon);
+          amount = amount.substr(colon + 1);
+        }
+        const int index = find(changeNames, changeNames + changeCount, change) - changeNames;
+        valid = index < changeCount;
+        if (valid) variations.push_back({ boost::lexical_cast<unsigned int>(vals[k]), boost::lexical_cast<float>(amount), (Change)index });
+      }
     }
     catch (const boost::bad_lexical_cast&) { valid = false; }
     if (!valid)
     {
-      cout << "--vary needs --s and pairs of numbers: seed amount" << endl;
+      cout << "--vary needs --s and pairs: seed amount, or seed and shapes:amount, colors:amount or both:amount" << endl;
       return 1;
     }
   }
@@ -128,7 +156,7 @@ int main(int ac, char* av[])
 
   while (imagesToGenerate > 0)
   {
-    Recipe recipe = { 0, depth, look, kindIndex < kindCount ? (Kind)kindIndex : mixedKind(rd), variations };
+    Recipe recipe = { 0, depth, look, kindIndex < kindCount ? (Kind)kindIndex : mixedKind(rd, generation), variations, generation };
     recipe.seed = fixedSeed ? vm["s"].as<unsigned int>() : chooseSeed(rd, candidates, recipe, frame, chosen);
     const unsigned int seed = recipe.seed;
     const Picture picture = recipe.Draw();
@@ -139,12 +167,12 @@ int main(int ac, char* av[])
       return 1;
     }
 
-    cout << endl << "Render started with seed " << seed << " (" << kindNames[(int)recipe.kind] << ")" << endl;
+    cout << endl << "Render started with seed " << seed << " (" << kindNames[(int)recipe.kind] << ", generation " << generation << ")" << endl;
     cout << picture.Formula() << endl;
     auto score = picture.Score(frame);
     cout << "score: " << score.total << " (cells " << score.cells << ", order " << score.order << ", stripes " << score.stripes << ", turning " << score.turning << ", sizes " << score.sizes
       << ", detail " << score.detail << ", unevenness " << score.unevenness << ", roughness " << score.roughness
-      << ", largest colour " << score.largestBand << ")" << endl;
+      << ", largest colour " << score.largestBand << ", empty " << score.empty << ", flaws " << score.flaws << ")" << endl;
 
     const auto pixels = pixelsFor(frame, size);
     auto image = render(picture, frame, pixels.first, pixels.second, smoothing);
@@ -156,6 +184,7 @@ int main(int ac, char* av[])
       return 1;
     }
     cout << "Image written to " << filename << endl;
+    cout << "The same again: --gen " << generation << " --kind " << kindNames[(int)recipe.kind] << " --d " << depth << " --s " << seed << ", and the same options for colours" << endl;
     --imagesToGenerate;
   }
 

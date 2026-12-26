@@ -2,7 +2,7 @@
 
 namespace
 {
-  const int candidates = 128;  // to choose each picture from
+  const int candidates = 32;  // to choose each picture from
   const int variationCandidates = 16; // enough to leave out the failures; more would only drift away
   const int tilePixels = 480;
 
@@ -27,7 +27,8 @@ namespace
 
 QString kindTitle(Kind kind)
 {
-  static const char* const titles[kindCount] = { "Waves", "Mirrored tiles", "Kaleidoscope", "Spirals and rays", "Older formulas", "Grids" };
+  static const char* const titles[kindCount] = { "Waves", "Mirrored tiles", "Kaleidoscope", "Spirals and rays", "Older formulas", "Grids",
+    "Cells", "Tiles", "Overlapping shapes", "Flowing lines", "Weaves" };
   return titles[(int)kind];
 }
 
@@ -40,12 +41,13 @@ QString describe(const Recipe& recipe)
 
 QString commandLine(const Recipe& recipe, const Frame& frame)
 {
-  QString line = QString("--kind %1 --d %2 --s %3 --style %4").arg(kindNames[(int)recipe.kind]).arg(recipe.depth)
+  QString line = QString("--gen %1 --kind %2 --d %3 --s %4 --style %5").arg(recipe.generation).arg(kindNames[(int)recipe.kind]).arg(recipe.depth)
     .arg(recipe.seed).arg(recipe.look.smooth ? "smooth" : "flat");
   if (recipe.look.colors >= 0) line += " --colors " + (recipe.look.colors ? QString::number(recipe.look.colors) : QString("many"));
   if (recipe.look.vividness >= 0) line += " --vivid " + QString::number(recipe.look.vividness, 'g', 9);
   if (!recipe.variations.empty()) line += " --vary";
-  for (const Variation& v : recipe.variations) line += " " + QString::number(v.seed) + " " + QString::number(v.amount, 'g', 9);
+  for (const Variation& v : recipe.variations) line += " " + QString::number(v.seed) + " "
+    + (v.change == Change::Slight ? QString() : QString(changeNames[(int)v.change]) + ":") + QString::number(v.amount, 'g', 9);
   line += " --f";
   for (float edge : { frame.xmin, frame.xmax, frame.ymin, frame.ymax }) line += " " + QString::number(edge, 'g', 9);
   return line;
@@ -86,14 +88,10 @@ bool TileMaker::deliver(const View& view)
 void TileMaker::makeNew()
 {
   random_device rd;
-  vector<vector<float>> chosen; // what the pictures so far look like
   for (int made = 0; made < order_.count && !stopped_;)
   {
     Recipe recipe = { 0, 6, order_.look, order_.kind < 0 ? mixedKind(rd) : (Kind)order_.kind };
-    // simpler formulas suit these kinds too; the contact sheets used the same depths
-    if (recipe.kind == Kind::Spirals) recipe.depth = 4;
-    else if (recipe.kind != Kind::Waves) recipe.depth = 4 + rd() % 3;
-    recipe.seed = chooseSeed(rd, candidates, recipe, home, chosen, [this] { return stopped_.load(); });
+    recipe.seed = chooseSeed(rd, candidates, recipe, home, seen_, [this] { return stopped_.load(); });
     if (stopped_) return;
     if (deliver({ recipe, home })) ++made;
   }
@@ -106,7 +104,7 @@ void TileMaker::makeVariations()
   deliver(*order_.original);
   for (int made = 0; made < order_.count && !stopped_;)
   {
-    const View view = chooseVariation(rd, variationCandidates, *order_.original, order_.amount, chosen, [this] { return stopped_.load(); });
+    const View view = chooseVariation(rd, variationCandidates, *order_.original, order_.amount, order_.change, chosen, [this] { return stopped_.load(); });
     if (stopped_) return;
     if (deliver(view)) ++made;
   }

@@ -37,6 +37,8 @@ class PaletteColoring : public ColoringAlgorithm
   float hueSwing;
   bool smooth;
   float vividness;
+  const Look look;  // what was asked for
+  const bool ramps; // see Ramp
 
   static float toLinear(float c) { return c <= .04045f ? c / 12.92f : powf((c + .055f) / 1.055f, 2.4f); }
 
@@ -140,21 +142,64 @@ class PaletteColoring : public ColoringAlgorithm
                  shade(hue[1], chroma[1], .05f), shade(hue[2], chroma[2], .65f) }};
   }
 
-public:
-  explicit PaletteColoring(const Look& look) : smooth(look.smooth)
+  // Often two or three hues run from dark to light only once, which looks calmer, and the ends
+  // are not always near-black and near-white: ink on tinted paper, or light on a deep colour.
+  void Ramp(int hues)
+  {
+    const bool once = randint(5) < 3, deep = randint(3) == 0, tinted = randint(3) == 0, falling = randint(2) == 0;
+    const float low = deep ? randrange(.12f, .28f) : .03f, high = tinted ? randrange(.72f, .88f) : .98f;
+    const float hue = randrange(0, 6.2832f), away = (randint(2) ? 1 : -1) * randrange(.9f, 3.1f), chroma = randrange(.07f, .13f);
+    if (!once) return;
+    for (int i = 0; i < paletteStops; ++i)
+    {
+      const float t = i / (paletteStops - 1.f);
+      const float turned = hues == 1 ? 0 : hues == 2 ? (i < 2 ? 0 : i == 2 ? .5f : 1) * away : (i < 2 ? 0 : i == 2 ? 1 : .5f) * away;
+      stops[i] = shade(hue + turned, chroma, low + (high - low) * t);
+      if (hues == 2 && i == 2) { stops[i][1] *= .6f; stops[i][2] *= .6f; } // no third hue on the way
+    }
+    if (falling) reverse(stops.begin(), stops.end());
+  }
+
+  // all hues, and the shades between near-black and near-white lighter or darker
+  void Turn(float turn, float light)
+  {
+    for (color& c : stops)
+    {
+      const float middle = std::max(0.f, 4 * c[0] * (1 - c[0])); // near-black and near-white stay
+      c = {{ c[0] + light * middle, c[1] * cosf(turn) - c[2] * sinf(turn), c[1] * sinf(turn) + c[2] * cosf(turn) }};
+    }
+  }
+
+  // one of the five-colour palettes; returns whether it is reversed
+  bool PickPalette()
   {
     const auto& palette = palettes[randint(sizeof(palettes) / sizeof(palettes[0]))];
-    bool reversed = randint(2) == 1;
+    const bool reversed = randint(2) == 1;
     for (int i = 0; i < paletteStops; ++i)
       stops[i] = toLab(palette[reversed ? paletteStops - 1 - i : i]);
+    return reversed;
+  }
+
+  // shades of one to three hues, mostly one; false if the look asks for the palettes
+  bool PickHues(bool reversed)
+  {
+    const int roll = randint(10), hues = look.colors < 0 ? (roll < 6 ? 1 : roll < 9 ? 2 : 3) : look.colors;
+    if (hues == 0) return false;
+    Generate(hues);
+    if (reversed) reverse(stops.begin(), stops.end());
+    if (ramps) Ramp(hues);
+    return true;
+  }
+
+public:
+  PaletteColoring(const Look& look, bool ramps = false) : smooth(look.smooth), look(look), ramps(ramps)
+  {
+    const bool reversed = PickPalette();
     hueSwing = randrange(.15f, .5f); // radians
     vividness = sqrtf(randfloat());  // more often vivid than muted
     if (look.vividness >= 0) vividness = look.vividness;
 
-    int roll = randint(10), hues = look.colors < 0 ? (roll < 6 ? 1 : roll < 9 ? 2 : 3) : look.colors;
-    if (hues == 0) return; // the palette above
-    Generate(hues);
-    if (reversed) reverse(stops.begin(), stops.end());
+    if (!PickHues(reversed)) return; // the palette above
     hueSwing *= .25f; // one tone has to stay one tone
   }
 
@@ -162,12 +207,27 @@ public:
   {
     // all hues together, so that they still go with each other
     const float turn = drift(1.2f * amount), light = drift(.12f * amount);
-    for (color& c : stops)
-    {
-      const float middle = std::max(0.f, 4 * c[0] * (1 - c[0])); // near-black and near-white stay
-      c = {{ c[0] + light * middle, c[1] * cosf(turn) - c[2] * sinf(turn), c[1] * sinf(turn) + c[2] * cosf(turn) }};
-    }
+    Turn(turn, light);
     vividness = std::max(0.f, std::min(1.f, vividness + drift(amount)));
+  }
+
+  virtual void Explore(float amount) override
+  {
+    if (amount < .15f)
+    {
+      const float turn = (randint(2) ? 1 : -1) * randrange(.35f, 1.4f), light = .04f * randfloat2();
+      Turn(turn, light);
+      if (look.vividness < 0) vividness = std::max(0.f, std::min(1.f, vividness + .3f * randfloat2()));
+      return;
+    }
+    // Another scheme. Mostly what was dark stays dark, so that the picture can be recognised.
+    const float rise = stops[paletteStops - 1][0] - stops[0][0];
+    const bool reversed = PickPalette();
+    PickHues(reversed);
+    const float now = stops[paletteStops - 1][0] - stops[0][0];
+    if (rise * now < 0 && !chance(amount)) reverse(stops.begin(), stops.end());
+    const float strength = sqrtf(randfloat());
+    if (look.vividness < 0) vividness = strength;
   }
 
   virtual void Value(float level, float accent, float &r, float &g, float &b) const override

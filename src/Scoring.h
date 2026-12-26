@@ -9,7 +9,9 @@ struct Scores
   float turning;     // how much the direction differs from patch to patch
   float sizes;       // whether there are shapes of several sizes
   float detail, unevenness, roughness, largestBand;
+  float empty;       // the share of patches with hardly anything in them
   float total;
+  float flaws;           // of a scene: 0 is none, the worse the lower; see flaws below
   vector<float> look;    // what kind of picture it is, to compare it with others
 };
 
@@ -181,6 +183,7 @@ inline Scores score(const vector<float>& level, int size)
     s.cells += p.repeat * (1 - straight * straight) / patches.size();
     s.order += std::max(p.repeat, straight) / patches.size();
     s.stripes += straight / patches.size();
+    s.empty += (p.contrast < .05f) / (float)patches.size();
     mean.alongX += p.alongX / patches.size();
     mean.alongY += p.alongY / patches.size();
     mean.repeat += p.repeat / patches.size();
@@ -224,15 +227,39 @@ inline Scores score(const vector<float>& level, int size)
   return s;
 }
 
+// What is wrong with a scene. The total above prefers one sort of picture; this only finds the bad ones,
+// so that everything else has the same chance. levels: lightness as the eye sees it, 0..1.
+inline float flaws(Scores& s, const vector<float>& levels)
+{
+  float mean = 0, square = 0, dark = 0, light = 0;
+  for (float l : levels)
+  {
+    mean += l;
+    square += l*l;
+    dark += l < .3f;
+    light += l > .93f;
+  }
+  const float n = (float)levels.size();
+  mean /= n;
+  const float contrast = sqrtf(std::max(0.f, square / n - mean * mean));
+  s.look.push_back(2 * mean);
+  s.look.push_back(4 * contrast);
+  return -2 * std::max(0.f, s.empty - .1f) - 4 * std::max(0.f, .13f - contrast) - 3 * std::max(0.f, dark / n - .4f) - 2 * std::max(0.f, light / n - .4f)
+    - .12f * std::max(0.f, 8 - s.detail) - .05f * std::max(0.f, s.detail - 24)
+    - 1.5f * std::max(0.f, s.roughness - .5f) - .4f * std::max(0.f, s.unevenness - .5f) - 2 * std::max(0.f, .56f - s.order)
+    - 5 * std::max(0.f, s.stripes - .88f);
+}
+
 // How much a picture looks like the ones chosen before it: 1 is the same as one of them.
-inline float likeness(const vector<float>& look, const vector<vector<float>>& others)
+// strictness: how soon two pictures count as different.
+inline float likeness(const vector<float>& look, const vector<vector<float>>& others, float strictness = 4)
 {
   float closest = 0, all = 0;
   for (const auto& other : others)
   {
     float distance = 0;
     for (size_t i = 0; i < look.size(); ++i) distance += (look[i] - other[i]) * (look[i] - other[i]);
-    float alike = expf(-4 * distance);
+    float alike = expf(-strictness * distance);
     closest = std::max(closest, alike);
     all += alike;
   }

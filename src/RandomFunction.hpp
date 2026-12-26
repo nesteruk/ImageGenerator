@@ -224,6 +224,37 @@ public:
       if (p) p->Vary(amount, changes);
   }
 
+  // For exploration: another part grows in the place of one of the formula's, about as fine as that
+  // was and along the same directions and centres.
+  static void Regrow(Part& root)
+  {
+    vector<Part*> places;
+    set<RandomFunction*> seen;
+    root->Places(places, seen);
+    Maker maker;
+    maker.symmetric = root->Has(Echo) || root->Has(Fold);
+    Layout& layout = maker.layout;
+    for (int i = 0; i < 3; ++i) layout.direction[i] = randrange(0, 3.1416f);
+    for (int i = 0; i < 2; ++i)
+    {
+      layout.centreX[i] = 6 * randfloat2();
+      layout.centreY[i] = 6 * randfloat2();
+    }
+    int directions = 0, centres = 0;
+    for (const RandomFunction* f : InOrder(root, places))
+    {
+      if (f->type == Axis && directions < 3) layout.direction[directions++] = atan2f(f->y, f->x);
+      if ((f->type == Rings || f->type == Spokes || f->type == Echo || f->type == Fold) && centres < 2)
+      {
+        layout.centreX[centres] = f->x;
+        layout.centreY[centres++] = f->y;
+      }
+    }
+    Part& place = places.empty() ? root : *places[randint((int)places.size())];
+    // without spokes, because the part may be in a combination that folds
+    place = place->type <= Bend ? maker.Phase(1 + randint(2), place->pace, false) : maker.Wave(1 + randint(3), place->pace);
+  }
+
   bool Has(Type wanted) const
   {
     for (const Part& p : part)
@@ -231,6 +262,25 @@ public:
     return type == wanted;
   }
 
+private:
+  // where the parts are kept, each once
+  void Places(vector<Part*>& places, set<RandomFunction*>& seen)
+  {
+    for (Part& p : part)
+      if (p && seen.insert(p.get()).second)
+      {
+        places.push_back(&p);
+        p->Places(places, seen);
+      }
+  }
+  static vector<const RandomFunction*> InOrder(const Part& root, const vector<Part*>& places)
+  {
+    vector<const RandomFunction*> parts = { root.get() };
+    for (const Part* p : places) parts.push_back(p->get());
+    return parts;
+  }
+
+public:
   friend ostream& operator<<(ostream& os, const RandomFunction& f)
   {
     static const char* const names[] = { "axis", "rings", "spokes", "phases", "bend", "shape", "waves", "contours", "blend", "echo", "fold" };

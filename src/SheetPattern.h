@@ -150,6 +150,19 @@ namespace sheets
       if (rhs) rhs->Vary(amount);
     }
 
+    // for exploration: another tree grows in the place of a part of this one
+    void Regrow(int depth)
+    {
+      Tree* const next = lhs && rhs ? (randint(2) ? lhs : rhs).get() : lhs.get();
+      if (next && (next->lhs || randint(2)) && randint(3))
+      {
+        next->Regrow(depth - 1);
+        return;
+      }
+      unique_ptr<Tree>& place = rhs && randint(2) ? rhs : lhs;
+      if (place) place.reset(new Tree(std::max(1, depth - 1)));
+    }
+
     void Print(ostream& os) const
     {
       switch (type)
@@ -368,6 +381,31 @@ namespace sheets
         this->way += drift(amount);
         period *= stretch(.5f * amount);
       }
+    }
+
+    // for exploration: another part of the formula, or another finer structure
+    void Regrow(int depth)
+    {
+      const int roll = randint(3);
+      if (roll == 0 && kind == Grids && lattice.kind != Lattice::Hexagons) // those need other angles
+      {
+        const int kinds[] = { Lattice::Diamonds, Lattice::Squares, Lattice::Arcs };
+        lattice.kind = kinds[randint(3)];
+      }
+      else if (roll == 0 && kind != Grids)
+      {
+        detail.kind = (detail.kind + 1 + randint(Detail::Kinds - 1)) % Detail::Kinds;
+        float angle = randrange(0, 3.1416f);
+        for (int i = 0; i < 2; ++i)
+        {
+          const float wave = hypotf(detail.waveX[i], detail.waveY[i]);
+          const bool cells = detail.kind == Detail::Cells;
+          detail.waveX[i] = wave * (cells ? cosf(angle) : 1);
+          detail.waveY[i] = wave * (cells ? sinf(angle) : 0);
+          angle += randrange(1, 2.1f);
+        }
+      }
+      else shape->Regrow(kind == Grids ? std::min(depth, 3) : depth);
     }
 
     // the formula alone; Fit needs a sample of it before Value can be used

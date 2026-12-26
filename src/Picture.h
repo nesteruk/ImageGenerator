@@ -4,22 +4,28 @@
 #include "RandomFunction.hpp"
 #include "SheetPattern.h"
 #include "Equalizer.h"
+#include "Scene.h"
 #include "Coloring.h"
 #include "Scoring.h"
 
-struct Frame { float xmin, xmax, ymin, ymax; };
-const Frame home = { -6, 6, -6, 6 }; // what every formula is made for
+// Which version of the generator a seed belongs to. The first draws one pattern all over the image and
+// is kept so that its seeds still give the same pictures; the second makes scenes, see Scene.h.
+const int newestGeneration = 2;
 
-// The kinds of patterns: Waves is the formula of RandomFunction.hpp, the others are in SheetPattern.h.
-enum class Kind { Waves, Mirror, Kaleidoscope, Spirals, Older, Grids };
-const int kindCount = 6;
-const char* const kindNames[kindCount] = { "waves", "mirror", "kaleidoscope", "spirals", "older", "grids" };
+// What a variation changes. Slight is how variations were at first: small changes of the numbers and
+// the hues together. It is kept for the pictures that were saved with it.
+enum class Change { Slight, Shapes, Colors, Both };
+const int changeCount = 4;
+const char* const changeNames[changeCount] = { "slight", "shapes", "colors", "both" };
 
-// A small change to a picture. Several, one after the other, lead away from it step by step.
+// A change to a picture. Several, one after the other, lead away from it step by step.
 struct Variation
 {
   unsigned int seed;
   float amount; // 0 (nothing) to about 1
+  Change change;
+
+  Variation(unsigned int seed, float amount, Change change = Change::Slight) : seed(seed), amount(amount), change(change) {}
 };
 
 // Everything a seed stands for: the formula, the warp and the colours.
@@ -32,8 +38,10 @@ class Picture
     float evenness;
     float accentX, accentY, accentPhase;
   } p;
-  RandomFunction::Part formula;       // of Kind::Waves
+  // one of these three
+  RandomFunction::Part formula;        // of Kind::Waves
   unique_ptr<sheets::Pattern> pattern; // of the other kinds
+  unique_ptr<Scene> scene;             // since generation 2
   unique_ptr<ColoringAlgorithm> coloring;
   Equalizer levels;
   vector<float> homeSample;
@@ -109,10 +117,59 @@ class Picture
     p.accentPhase = pattern->accentPhase;
   }
 
+  void Explore(const Variation& variation, int depth)
+  {
+    const float amount = variation.amount;
+    rng().seed(variation.seed);
+    if (variation.change != Change::Colors)
+    {
+      if (scene) scene->Explore(amount);
+      else
+      {
+        VaryFormula(std::min(.7f, 1.5f * amount));
+        // small: seldom, medium: one time out of two, large: always
+        for (int i = 0; i < 2; ++i)
+          if (chance(i ? .5f * amount : 2 * amount))
+          {
+            if (pattern) pattern->Regrow(depth);
+            else RandomFunction::Regrow(formula);
+          }
+      }
+      if (variation.change == Change::Both && randint(4) == 0) return; // some keep their colours
+    }
+    if (variation.change == Change::Shapes) return;
+    p.accentPhase += drift(3);
+    coloring->Explore(amount);
+  }
+
+  void MakeScene(Kind kind, int depth)
+  {
+    scene.reset(new Scene(kind, depth));
+    p = {}; // a scene has its own ways to bend
+    p.accentX = .4f * randfloat2();
+    p.accentY = .4f * randfloat2();
+    p.accentPhase = randrange(0, 6.2832f);
+  }
+
   void Vary(const Variation& variation)
   {
     const float amount = variation.amount;
     rng().seed(variation.seed);
+    if (scene)
+    {
+      scene->Vary(amount);
+      p.accentPhase += drift(3 * amount);
+      coloring->Vary(amount);
+      return;
+    }
+    VaryFormula(amount);
+    p.accentPhase += drift(3 * amount);
+    coloring->Vary(amount);
+  }
+
+  // the shapes of generation 1
+  void VaryFormula(float amount)
+  {
     if (pattern) pattern->Vary(amount);
     else
     {
@@ -126,8 +183,6 @@ class Picture
       p.warpY[i] += drift((i < 2 ? .2f : 2.f) * amount);
     }
     if (!pattern) p.evenness = std::max(.2f, std::min(1.f, p.evenness + drift(.5f * amount)));
-    p.accentPhase += drift(3 * amount);
-    coloring->Vary(amount);
   }
 
   // returns false if the formula cannot be drawn
@@ -139,16 +194,51 @@ class Picture
     }));
   }
 
+  // A scene is judged by how light its colours are, as the eye would see it.
+  Scores ScoreScene(const Frame& frame) const
+  {
+    float sum[3] = {};
+    const vector<float> sample = Sample(frame, [&](float x, float y)
+    {
+      float c[3];
+      Color(x, y, c[0], c[1], c[2]);
+      for (int i = 0; i < 3; ++i) sum[i] += c[i];
+      return cbrtf(.2126f * c[0] + .7152f * c[1] + .0722f * c[2]);
+    });
+    for (float s : sample)
+      if (!std::isfinite(s))
+      {
+        Scores none = {};
+        none.total = none.flaws = -100;
+        return none;
+      }
+    Scores result = score(sample, sampleSize);
+    result.flaws = flaws(result, sample);
+    const float all = sum[0] + sum[1] + sum[2] + 1e-6f;
+    for (float s : sum) result.look.push_back(1.5f * s / all);
+    scene->Describe(result.look);
+    return result;
+  }
+
 public:
   static const int sampleSize = 192; // the grid used for scoring and for fitting the colours
 
-  Picture(unsigned int seed, int depth, const Look& look, Kind kind = Kind::Waves, const vector<Variation>& variations = {})
+  Picture(unsigned int seed, int depth, const Look& look, Kind kind = Kind::Waves, const vector<Variation>& variations = {}, int generation = newestGeneration)
   {
     rng().seed(seed);
+    if (generation > 1)
+    {
+      MakeScene(kind, depth);
+      coloring.reset(new PaletteColoring(look, true));
+      for (const Variation& v : variations) v.change == Change::Slight ? Vary(v) : Explore(v, depth);
+      if (!variations.empty()) scene->Fit();
+      valid = scene->Valid();
+      return;
+    }
     if (kind == Kind::Waves) MakeWaves(depth);
     else MakePattern((sheets::Kind)((int)kind - 1), depth);
     coloring.reset(new PaletteColoring(look));
-    for (const Variation& v : variations) Vary(v);
+    for (const Variation& v : variations) v.change == Change::Slight ? Vary(v) : Explore(v, depth);
     if (pattern && !FitPattern()) return;
     // always fitted to the same frame, so that another one shows another part of the same picture
     homeSample = Sample(home);
@@ -160,7 +250,8 @@ public:
   string Formula() const
   {
     ostringstream os;
-    if (pattern) pattern->Print(os);
+    if (scene) scene->Print(os);
+    else if (pattern) pattern->Print(os);
     else os << *formula;
     return os.str();
   }
@@ -169,11 +260,13 @@ public:
   void Color(float x, float y, float& r, float& g, float& b) const
   {
     float accent = .5f + .5f * sinf(p.accentX * x + p.accentY * y + p.accentPhase);
-    coloring->Value(Tone(Value(x, y)), accent, r, g, b);
+    if (scene) scene->Color(*coloring, accent, x, y, r, g, b);
+    else coloring->Value(Tone(Value(x, y)), accent, r, g, b);
   }
 
   Scores Score(const Frame& frame) const
   {
+    if (scene) return ScoreScene(frame);
     const bool same = frame.xmin == home.xmin && frame.xmax == home.xmax && frame.ymin == home.ymin && frame.ymax == home.ymax;
     vector<float> sample = same ? homeSample : Sample(frame);
     for (float& s : sample) s = Tone(s);

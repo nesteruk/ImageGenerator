@@ -7,6 +7,7 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QSettings>
 #include <QSlider>
 #include <QSpinBox>
 #include <QStyledItemDelegate>
@@ -63,11 +64,24 @@ SheetPage::SheetPage(std::shared_ptr<const View> original, QWidget* parent) : QW
   style_->addItem("Smooth", true);
   style_->addItem("Flat", false);
 
+  change_ = new QComboBox;
+  change_->addItem("Shapes and colours", (int)Change::Both);
+  change_->addItem("Only shapes", (int)Change::Shapes);
+  change_->addItem("Only colours", (int)Change::Colors);
+
   amount_ = new QComboBox;
   amount_->addItem("Small", .1f);
   amount_->addItem("Medium", .25f);
   amount_->addItem("Large", .6f);
   amount_->setCurrentIndex(1);
+  if (explores()) // as in the last exploration
+  {
+    const QSettings settings;
+    change_->setCurrentIndex(std::max(0, change_->findData(settings.value("explore/change"))));
+    amount_->setCurrentIndex(std::max(0, std::min(2, settings.value("explore/amount", 1).toInt())));
+    connect(change_, &QComboBox::activated, this, [this] { QSettings().setValue("explore/change", change_->currentData()); });
+    connect(amount_, &QComboBox::activated, this, [](int index) { QSettings().setValue("explore/amount", index); });
+  }
 
   button_ = new QPushButton;
   button_->setShortcut(QKeySequence("Ctrl+G"));
@@ -96,9 +110,9 @@ SheetPage::SheetPage(std::shared_ptr<const View> original, QWidget* parent) : QW
     bar->addSpacing(8);
   }
   field(explores() ? "Variations" : "Images", number_);
-  for (QComboBox* box : { kind_, colors_, style_, amount_ })
-    if ((box == amount_) == explores())
-      field(box == kind_ ? "Pattern" : box == colors_ ? "Colours" : box == style_ ? "Style" : "Changes", box);
+  for (QComboBox* box : { kind_, colors_, style_, change_, amount_ })
+    if ((box == change_ || box == amount_) == explores())
+      field(box == kind_ ? "Pattern" : box == colors_ ? "Colours" : box == style_ ? "Style" : box == change_ ? "Vary" : "Changes", box);
     else
     {
       box->setParent(this);
@@ -158,7 +172,7 @@ void SheetPage::generate()
   made_ = 0;
   wanted_ = number_->value() + (explores() ? 1 : 0); // the original comes first, to compare with
   maker_.make({ number_->value(), kind_->currentData().toInt(), { style_->currentData().toBool(), -1, colors_->currentData().toInt() },
-    original_, amount_->currentData().toFloat() });
+    original_, amount_->currentData().toFloat(), (Change)change_->currentData().toInt() });
   showProgress();
   emit changed();
 }

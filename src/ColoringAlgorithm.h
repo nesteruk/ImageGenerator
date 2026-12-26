@@ -11,4 +11,7 @@ struct ColoringAlgorithm
 
   // changes the colours a little, for a variation of a picture
   virtual void Vary(float amount) = 0;
+
+  // other colours, for exploration; the smallest amounts keep the scheme and change its hues
+  virtual void Explore(float amount) = 0;
 };

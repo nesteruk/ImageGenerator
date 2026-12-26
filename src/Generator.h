@@ -12,8 +12,9 @@ struct Recipe
   Look look;
   Kind kind;
   vector<Variation> variations = {};
+  int generation = newestGeneration;
 
-  Picture Draw() const { return Picture(seed, depth, look, kind, variations); }
+  Picture Draw() const { return Picture(seed, depth, look, kind, variations, generation); }
 };
 
 // The size of an image of the frame that doesn't stretch it.
@@ -78,8 +79,19 @@ inline vector<uint8_t> render(const Picture& picture, const Frame& frame, int wi
   return render(picture, frame, width, height, smoothing, never);
 }
 
-// one of all the kinds; the newest is twice as likely as each of the others
-inline Kind mixedKind(random_device& rd) { return (Kind)(rd() % (kindCount + 1) % kindCount); }
+inline Kind mixedKind(random_device& rd, int generation = newestGeneration)
+{
+  if (generation > 1) return (Kind)(rd() % (2 * kindCount - 1) / 2); // weaves are much alike, so there are half as many
+  return (Kind)(rd() % (firstKindCount + 1) % firstKindCount); // waves are twice as likely as each of the others
+}
+
+// How much a candidate deserves to be chosen. For a scene the score only leaves out the bad ones;
+// among the good ones it is chance, and that it differs from the pictures before.
+inline float worth(const Scores& score, const vector<vector<float>>& chosen, int generation, float luck)
+{
+  if (generation < 2) return score.total - likeness(score.look, chosen);
+  return 3 * std::min(0.f, score.flaws + .1f) + .4f * luck - 1.5f * likeness(score.look, chosen, 1.2f);
+}
 
 // Draws small versions of several random pictures and returns the seed of the best one.
 // Those that look like the pictures chosen before get less, so that a batch is varied.
@@ -87,7 +99,9 @@ template <typename Stopped>
 unsigned int chooseSeed(random_device& rd, int candidates, const Recipe& recipe, const Frame& frame, vector<vector<float>>& chosen, Stopped stopped)
 {
   vector<unsigned int> seeds(candidates);
+  vector<float> luck(candidates);
   for (auto& s : seeds) s = rd();
+  for (auto& l : luck) l = rd() / 4294967296.f;
   vector<float> scores(candidates, -numeric_limits<float>::infinity());
   vector<vector<float>> looks(candidates);
 
@@ -95,14 +109,15 @@ unsigned int chooseSeed(random_device& rd, int candidates, const Recipe& recipe,
   for (int i = 0; i < candidates; ++i)
   {
     if (stopped()) continue;
-    Picture picture(seeds[i], recipe.depth, recipe.look, recipe.kind);
+    Picture picture(seeds[i], recipe.depth, recipe.look, recipe.kind, {}, recipe.generation);
     if (!picture.Valid()) continue;
     const Scores score = picture.Score(frame);
     looks[i] = score.look;
-    scores[i] = score.total - likeness(score.look, chosen);
+    scores[i] = worth(score, chosen, recipe.generation, luck[i]);
   }
   const size_t best = max_element(scores.begin(), scores.end()) - scores.begin();
   if (!looks[best].empty()) chosen.push_back(looks[best]);
+  if (recipe.generation > 1 && chosen.size() > 48) chosen.erase(chosen.begin()); // long enough ago
   return seeds[best];
 }
 
@@ -118,28 +133,15 @@ struct View
   Frame frame;
 };
 
-// Exploration: a picture much like the given one, seen from about the same place. It is the best of
-// several, so that the variations are good ones and differ from those chosen before. If none can be
-// drawn, it is the original.
+// Exploration: the same view of a picture much like the given one, with other shapes, other colours
+// or both. It is the best of several, so that the variations are good ones and differ from the
+// original and from those chosen before. If none can be drawn, it is the original.
 template <typename Stopped>
-View chooseVariation(random_device& rd, int candidates, const View& original, float amount, vector<vector<float>>& chosen, Stopped stopped)
+View chooseVariation(random_device& rd, int candidates, const View& original, float amount, Change change, vector<vector<float>>& chosen, Stopped stopped)
 {
+  if (chosen.empty()) chosen.push_back(original.recipe.Draw().Score(original.frame).look);
   vector<View> views(candidates, original);
-  for (View& view : views)
-  {
-    rng().seed(rd());
-    const bool move = chance(.5f);
-    if (!move || chance(.8f)) view.recipe.variations.push_back({ rd(), amount });
-    if (!move) continue;
-    // mostly closer
-    const Frame& f = original.frame;
-    float zoom = powf(2, randrange(-.5f, 1.2f) * (.5f + amount));
-    const float reach = .25f + .5f * amount;
-    const float w = (f.xmax - f.xmin) / 2, h = (f.ymax - f.ymin) / 2;
-    if (zoom > 1 && std::min(w, h) / zoom < .06f) zoom = 1; // float coordinates run out of digits
-    const float x = (f.xmin + f.xmax) / 2 + reach * w * randfloat2(), y = (f.ymin + f.ymax) / 2 + reach * h * randfloat2();
-    view.frame = { x - w / zoom, x + w / zoom, y - h / zoom, y + h / zoom };
-  }
+  for (View& view : views) view.recipe.variations.push_back({ rd(), amount, change });
   vector<float> scores(candidates, -numeric_limits<float>::infinity());
   vector<vector<float>> looks(candidates);
 
@@ -151,7 +153,8 @@ View chooseVariation(random_device& rd, int candidates, const View& original, fl
     if (!picture.Valid()) continue;
     const Scores score = picture.Score(views[i].frame);
     looks[i] = score.look;
-    scores[i] = score.total - .5f * likeness(score.look, chosen);
+    scores[i] = views[i].recipe.generation > 1 ? 3 * std::min(0.f, score.flaws + .1f) - likeness(score.look, chosen)
+      : score.total - .5f * likeness(score.look, chosen);
   }
   const size_t best = max_element(scores.begin(), scores.end()) - scores.begin();
   if (looks[best].empty()) return original;

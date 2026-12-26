@@ -45,7 +45,7 @@ private:
   int wanted_ = 0, made_ = 0;
 
   QSpinBox* number_;
-  QComboBox *kind_, *colors_, *style_, *amount_;
+  QComboBox *kind_, *colors_, *style_, *change_, *amount_;
   QPushButton* button_;
   QLabel* progress_;
   QSlider* size_;
