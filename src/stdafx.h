@@ -8,18 +8,22 @@
 #include <ctime>
 #include <cstdio>
 #include <cstdlib>
+#include <cstdint>
+#include <cstring>
+#include <algorithm>
+#include <functional>
+#include <random>
+#include <vector>
+#include <array>
+#include <limits>
+#include <memory>
 using namespace std;
 
-#include <boost/math/special_functions.hpp>
-#include <boost/accumulators/accumulators.hpp>
-#include <boost/accumulators/statistics.hpp>
-#include <boost/bind.hpp>
-#include <boost/tuple/tuple.hpp>
-using namespace boost::accumulators;
-using namespace boost::math;
+#include "lodepng.h"
 
-#include <tbb/parallel_for_each.h>
-using namespace tbb;
+#include <boost/program_options.hpp>
+#include <boost/lexical_cast.hpp>
 
-#include <ipp.h>
-#include <mkl.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif

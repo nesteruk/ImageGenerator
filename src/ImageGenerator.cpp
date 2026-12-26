@@ -1,351 +1,154 @@
 #include "stdafx.h"
-#include "lodepng.h"
-#include "functions.h"
-#include "RandomFunction.hpp"
+#include "Picture.h"
+namespace po = boost::program_options;
 
-void linspace(float start, float end, int count, float* result)
+inline uint8_t toByte(float linear)
 {
-  float dx = (end - start) / (count-1);
-  for (int i = 0; i < count; ++i)
+  float c = linear <= .0031308f ? 12.92f * linear : 1.055f * powf(linear, 1 / 2.4f) - .055f;
+  return (uint8_t)(255 * c + .5f);
+}
+
+// smoothing is the number of samples per pixel in each direction
+vector<uint8_t> render(const Picture& picture, int size, int smoothing)
+{
+  vector<uint8_t> image((size_t)size * size * 3);
+  const float step = 1.f / (size * smoothing);
+
+  #pragma omp parallel for schedule(dynamic)
+  for (int j = 0; j < size; ++j)
   {
-    result[i] = start + dx*i;
-  }
-}
-
-inline unsigned char getPixelColor(float value)
-{
-  float c = value * 255.0;
-  return static_cast<unsigned char>(std::max(0.0f, std::min(c,255.0f)));
-}
-
-float poly(const float x, const float *const args)
-{
-  return x*(args[0]*x*x + args[1]*x + args[2]) + args[3];
-}
-
-boost::tuple<float,float,float,float> meanAndVariance(float* data, int count)
-{
-  accumulator_set<float, stats<tag::mean, tag::variance, tag::min, tag::max>> acc;
-  for_each(data, data + count, [&](float d) { acc(d); });
-  float avg = mean(acc);
-  float var = variance(acc);
-  float mn = boost::accumulators::min(acc);
-  float mx = boost::accumulators::max(acc);
-  return boost::tuple<float,float,float,float>(avg,var,mn,mx);
-}
-
-void normalizeImageData(float* image, int count)
-{
-  int width = count / 3;
-  float* r = new float[width];
-  float* g = new float[width];
-  float* b = new float[width];
-
-  for (int i = 0; i < (width); ++i)
-  {
-    r[i] = image[i * 3];
-    g[i] = image[i * 3 + 1];
-    b[i] = image[i * 3 + 2];
-  }
-
-  auto mvr = meanAndVariance(r, width);
-  auto mvg = meanAndVariance(g, width);
-  auto mvb = meanAndVariance(b, width);
-  auto minr = get<2>(mvr);
-  auto ming = get<2>(mvg);
-  auto minb = get<2>(mvb);
-  auto rr = get<3>(mvr) - minr;
-  auto rg = get<3>(mvg) - ming;
-  auto rb = get<3>(mvb) - minb;
-
-  cout << "Min: " << minr << " " << ming << " " << minb << endl;
-  cout << "Range: " << rr << " " << rg << " " << rb << endl;
-
-  parallel_for_each(r, r + width, [=](float& d) {
-    d = (d - minr) / rr;
-  });
-
-  parallel_for_each(g, g + width, [=](float& d) {
-    d = (d - ming) / rg;
-  });
-
-  parallel_for_each(b, b+ width, [=](float& d) {
-    d = (d - minb) / rb;
-  });
-
-  // here we introduce a bit of a saturation bias
-
-  for (int i = 0; i < (width); ++i)
-  {
-    image[i * 3] = r[i];
-    image[i * 3 + 1] = g[i];
-    image[i * 3 + 2] = b[i];
-  }
-
-  delete[] r;
-  delete[] g;
-  delete[] b;
-}
-
-void generateData(float* data, int w, int h, float* x, float* y, int dimensions, 
-                  RandomFunction& rf, const vector<float>& coeff, bool warp)
-{
-  #pragma omp parallel for
-  for (int j = 0; j < h; ++j)
-  {
-    for (int i = 0; i < w; ++i)
+    for (int i = 0; i < size; ++i)
     {
-      vector<float> params;
-      params.push_back(x[i] * coeff[0]);
-      params.push_back(y[j] * coeff[1]);
-      
-      int n = j*w+i;
-      data[n] = rf.Eval(params);
+      float sum[3] = {};
+      for (int v = 0; v < smoothing; ++v)
+      {
+        for (int u = 0; u < smoothing; ++u)
+        {
+          float r, g, b;
+          picture.Color((i * smoothing + u + .5f) * step, (j * smoothing + v + .5f) * step, r, g, b);
+          sum[0] += r;
+          sum[1] += g;
+          sum[2] += b;
+        }
+      }
+      size_t k = ((size_t)j * size + i) * 3;
+      for (int c = 0; c < 3; ++c)
+        image[k + c] = toByte(sum[c] / (smoothing * smoothing));
     }
   }
+  return image;
 }
 
-void generateDataVector(float* data, int w, int h, float* x, float* y, int dimensions,
-  RandomFunction& rf, const vector<float>& coeff, bool warp)
+// draws small versions of several random pictures and returns the seed of the best one
+unsigned int chooseSeed(random_device& rd, int candidates, int depth, const Frame& frame)
 {
-  int pts = w*h;
+  vector<unsigned int> seeds(candidates);
+  for (auto& s : seeds) s = rd();
+  vector<float> scores(candidates, -numeric_limits<float>::infinity());
 
-  // we need a meshgrid of x-y values
-  float *xx = new float[pts];
-  float *yy = new float[pts];
-  for (size_t j = 0; j < h; ++j)
+  #pragma omp parallel for schedule(dynamic)
+  for (int i = 0; i < candidates; ++i)
   {
-    for (size_t i = 0; i < w; ++i)
-    {
-      xx[j*w + i] = x[i];
-      yy[j*w + i] = y[i];
-    }
+    Picture picture(seeds[i], depth, frame);
+    if (picture.Valid()) scores[i] = picture.Score().total;
   }
-
-  rf.Eval(&pts, xx, yy, data);
-
-  delete[] xx;
-  delete[] yy;
+  return seeds[max_element(scores.begin(), scores.end()) - scores.begin()];
 }
 
-// module load intel/mpi
-// mpicc -cxx=icpc
-// cat /proc/meminfo
-// cat /proc/cpuinfo
-int w, h, depth, iterations, dimensions;
-
-void generate();
-void generate_vector();
-
-int main(int argc, char* argv[])
+int main(int ac, char* av[])
 {
-  if (argc < 3)
+  Frame frame = { -6.f, 6.f, -6.f, 6.f };
+  int size;
+  int imagesToGenerate;
+  int candidates;
+  int depth;
+  int smoothing;
+  int threads;
+
+  po::options_description desc("generator options");
+  desc.add_options()
+    ("help", "show some help")
+    ("n", po::value<int>(&imagesToGenerate)->default_value(1), "number of images to generate")
+    ("c", po::value<int>(&candidates)->default_value(32), "candidates to choose each image from (1 = no choosing)")
+    ("d", po::value<int>(&depth)->default_value(6), "function depth")
+    ("z", po::value<int>(&size)->default_value(512), "size of image to generate (w/h)")
+    ("a", po::value<int>(&smoothing)->default_value(3), "smoothing: samples per pixel in each direction (1 = off, fastest)")
+    ("f", po::value<vector<float>>()->multitoken(), "frame (xmin xmax ymin ymax) in which to generate")
+    ("s", po::value<unsigned int>(), "rng seed; draws exactly that image")
+    ("t", po::value<int>(&threads), "number of threads (default: all cores)");
+
+  po::variables_map vm;
+  try
   {
-    w = 720;
-    h = 720;
-    depth = 8;
-    iterations = 2;
-    dimensions = 2;
+    po::store(po::parse_command_line(ac, av, desc, 
+      po::command_line_style::unix_style ^ po::command_line_style::allow_short), vm);
+    po::notify(vm);
   } 
-  else
+  catch (const std::exception& e)
   {
-    w = atoi(argv[1]);
-    h = atoi(argv[2]);
-    depth = atoi(argv[3]);
-    iterations = atoi(argv[4]);
-    dimensions = atoi(argv[5]);
-    wcout << L"Requested image is " << w << "x" << h << endl;
+    cout << "Cannot parse command-line arguments: " << e.what() << endl;
+    return 1;
   }
 
-  generate();
-}
-
-void generate_vector()
-{
-  unsigned seed;
-
-start:
-  seed = static_cast<unsigned>(time(nullptr));
-  //seed = 1413732061;
-  srand(seed);
-  float *data = new float[w*h];
-  float *rgbData = new float[w*h * 3];
-  std::fill_n(rgbData, w*h * 3, 0.f);
-  unsigned char* imageData = new unsigned char[w*h * 3];
-  std::fill_n(imageData, w*h * 3, 0);
-
-  float *x = new float[w];
-  float *y = new float[h];
-
-  auto xRange = make_pair(-1, 1);
-  auto yRange = make_pair(-1, 1);
-
-  linspace(xRange.first, xRange.second, w, x);
-  linspace(yRange.first, yRange.second, h, y);
-
-  RandomFunction rf(dimensions, depth);
-
-  vector<float> coeffs(dimensions);
-  fill_n(coeffs.begin(), dimensions, 1.0f);
-
-  float adjustmentFactor = 1.0;
-
-  for (int iteration = 0; iteration < iterations; ++iteration)
+  if (vm.count("help"))
   {
-    cout << "Iteration " << iteration << endl;
+    cout << desc << endl;
+    return 1;
+  }
 
-    float rco[] = { randfloat2, randfloat2, randfloat2 };
-    float gco[] = { randfloat2, randfloat2, randfloat2 };
-    float bco[] = { randfloat2, randfloat2, randfloat2 };
+  if (size < 1 || candidates < 1 || smoothing < 1 || depth < 1)
+  {
+    cout << "--z, --c, --a and --d must be at least 1" << endl;
+    return 1;
+  }
 
-    // grab some random data
-    generateDataVector(data, w, h, x, y, dimensions, rf, coeffs, false);
+#ifdef _OPENMP
+  if (vm.count("t")) omp_set_num_threads(std::max(1, threads));
+#endif
 
-    //normalizeImageData(data, w*h);
-
-    // augment the rgb values
-    #pragma omp parallel for
-    for (int j = 0; j < h; ++j)
+  if (vm.count("f"))
+  {
+    auto vals = vm["f"].as<vector<float>>();
+    if (vals.size() != 4)
     {
-      for (int i = 0; i < w; ++i)
-      {
-        int n = j*w + i;
-        int n3 = 3 * n;
-        float z = data[n];
-        rgbData[n3 + 0] += adjustmentFactor * poly(z, rco);
-        rgbData[n3 + 1] += adjustmentFactor * poly(z, gco);
-        rgbData[n3 + 2] += adjustmentFactor * poly(z, bco);
-      }
+      cout << "--f needs four numbers: xmin xmax ymin ymax" << endl;
+      return 1;
+    }
+    frame = { vals[0], vals[1], vals[2], vals[3] };
+  }
+
+  random_device rd;
+  const bool fixedSeed = vm.count("s") > 0;
+  if (fixedSeed) imagesToGenerate = 1; // the same seed always gives the same image
+
+  while (imagesToGenerate > 0)
+  {
+    unsigned int seed = fixedSeed ? vm["s"].as<unsigned int>() : chooseSeed(rd, candidates, depth, frame);
+    Picture picture(seed, depth, frame);
+    if (!picture.Valid())
+    {
+      if (!fixedSeed) continue; // every candidate failed, so draw new ones
+      cout << "Seed " << seed << " doesn't produce an image" << endl;
+      return 1;
     }
 
-    // change the data and try again
-    /*for (int i = 0; i < dimensions; ++i)
-    coeffs[i] = randfloat;*/
+    cout << endl << "Render started with seed " << seed << endl;
+    cout << picture.Formula() << endl;
+    auto score = picture.Score();
+    cout << "score: " << score.total << " (elements " << score.elements << ", specks " << score.specks
+      << ", repetition " << score.repetition << ", largest colour " << score.largestBand << ")" << endl;
 
-    // change the factor
-    adjustmentFactor = randfloat;
-  }
-  normalizeImageData(rgbData, w*h * 3);
-  auto mv = meanAndVariance(rgbData, w*h * 3);
-  cout << "Postprocessed mean = " << mv.get<0>() << " var = " << mv.get<1>() << endl;
-
-#pragma omp parallel for
-  for (int j = 0; j < h; ++j)
-  {
-    for (int i = 0; i < w; ++i)
+    auto image = render(picture, size, smoothing);
+    auto filename = to_string(seed) + ".png";
+    unsigned int error = lodepng_encode24_file(filename.c_str(), image.data(), size, size);
+    if (error)
     {
-      for (int k = 0; k < 3; ++k)
-      {
-        int n = 3 * (j*w + i) + k;
-        imageData[n] = getPixelColor(rgbData[n]);
-      }
+      cout << "Cannot save " << filename << ": " << lodepng_error_text(error) << endl;
+      return 1;
     }
+    cout << "Image written to " << filename << endl;
+    --imagesToGenerate;
   }
 
-  lodepng_encode24_file("a.png", imageData, w, h);
-  wcout << L"Image rendering complete, seed=" << seed << endl;
-
-  delete[] x;
-  delete[] y;
-  delete[] data;
-  delete[] imageData;
-  delete[] rgbData;
-
-  getchar();
-  goto start;
-}
-
-
-void generate()
-{
-  unsigned seed;
-
-start:
-  seed = static_cast<unsigned>(time(nullptr));
-  //seed = 1413732061;
-  srand(seed);
-  float *data = new float[w*h];
-  float *rgbData = new float[w*h*3];
-  std::fill_n(rgbData,w*h*3,0.f);
-  unsigned char* imageData = new unsigned char[w*h*3];
-  std::fill_n(imageData,w*h*3,0);
-
-  float *x = new float[w];
-  float *y = new float[h];
-
-  auto xRange = make_pair(-1, 1);
-  auto yRange = make_pair(1, 1);
-
-  linspace(xRange.first,xRange.second,w,x);
-  linspace(yRange.first,yRange.second,h,y);
-
-  RandomFunction rf(dimensions, depth);
-
-  vector<float> coeffs(dimensions);
-  fill_n(coeffs.begin(),dimensions,1.0f);
-
-  float adjustmentFactor = 1.0;
-  for (int iteration = 0; iteration < iterations; ++iteration)
-  {
-    cout << "Iteration " << iteration << endl;
-
-    float rco[] = { randfloat2, randfloat2, randfloat2 };
-    float gco[] = { randfloat2, randfloat2, randfloat2 };
-    float bco[] = { randfloat2, randfloat2, randfloat2 };
-
-    // grab some random data
-    generateData(data,w,h,x,y,dimensions,rf,coeffs, false);
-
-    //normalizeImageData(data, w*h);
-
-    // augment the rgb values
-    #pragma omp parallel for
-    for (int j = 0; j < h; ++j)
-    {
-      for (int i = 0; i < w; ++i)
-      {
-        int n = j*w + i;
-        int n3 = 3 * n;
-        float z = data[n];
-        rgbData[n3 + 0] += adjustmentFactor * poly(z, rco);
-        rgbData[n3 + 1] += adjustmentFactor * poly(z, gco);
-        rgbData[n3 + 2] += adjustmentFactor * poly(z, bco);
-      }
-    }
-
-    // change the data and try again
-    /*for (int i = 0; i < dimensions; ++i)
-      coeffs[i] = randfloat;*/
-
-    // change the factor
-    adjustmentFactor = randfloat;
-  }
-  normalizeImageData(rgbData,w*h*3);
-  auto mv = meanAndVariance(rgbData, w*h*3);
-  cout << "Postprocessed mean = " << mv.get<0>() << " var = " << mv.get<1>() << endl;
-
-  #pragma omp parallel for
-  for (int j = 0; j < h; ++j)
-  {
-    for (int i = 0; i < w; ++i)
-    {
-      for (int k = 0; k < 3; ++k)
-      {
-        int n = 3*(j*w+i)+k;
-        imageData[n] = getPixelColor(rgbData[n]);
-      }
-    }
-  }
-
-  lodepng_encode24_file("a.png", imageData, w, h);
-  wcout << L"Image rendering complete, seed=" << seed << endl;
-
-  delete[] x;
-  delete[] y;
-  delete[] data;
-  delete[] imageData;
-  delete[] rgbData;
-
-  getchar();
-  goto start;
+  return 0;
 }
